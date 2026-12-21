@@ -2,247 +2,335 @@
 //  CollageLayout.swift
 //  CalenderPicture
 //
-//  ひと月の画像に貼るらくがきの置き場所を決める。絵どうしは重ねない。
-//  少ない月は、ばらばらに見えるよう乱数で傾けて置く。候補をいくつも試して、重ならずに、ほかの絵や紙の端に
-//  いちばん寄せられる場所を選ぶ。全部置けなければ少し小さくしてやり直す。見出しなどの場所にはかぶせない。
-//  枚数が多い月は、シール帳のようにマス目へすき間なく敷き詰める（`mosaic`）。
+//  ひと月の画像に貼るらくがきの置き場所を決める。シール帳のように、シールの形（切り抜いた輪郭）に沿って、
+//  重ねずに乱雑に敷き詰める。
+//
+//  1. 絵の透明でない部分を粗いマス目にして、シールの形にする（切り抜けなかった絵は四角）
+//  2. 主役の数枚を大きく、ほかを中くらい〜小さめにして強弱をつけ、大きい順に置く
+//  3. 位置と角度をたくさん試し、ほかのシールや見出しにぶつからず、まわりにいちばんくっつく場所を選ぶ
+//     （形のくぼみに次のシールが入り込む）。どこにも入らなければ少し小さくしてやり直す
+//  4. 置き終わったら、ぶつからない範囲で1枚ずつ少しずつ大きくして、すき間を詰める
+//  5. 残ったすき間に、小さなハートや星の飾りシールを詰める
 //
 
 import CoreGraphics
 
 nonisolated enum CollageLayout {
-    struct Placement: Equatable {
+    struct Placement: Equatable, Sendable {
         var center: CGPoint
-        /// 正方形の一辺（絵はこの中に収める）
+        /// 絵を収める正方形の一辺
         var size: CGFloat
-        /// 傾き（度）
+        /// 傾き（度。時計回りが正）
         var rotation: Double
     }
 
-    /// 1枚あたりに試す置き場所の候補数。多いほど隙間なく埋まる
-    static let candidates = 240
-    /// はじめに試す大きさ: 絵の面積の合計を、空いている紙の面積の何倍にするか（置けなければ少しずつ小さくする）
-    static let coverage: CGFloat = 0.85
-    /// 絵と絵（と見出し）のあいだに必ず空けるすき間
-    static let gap: CGFloat = 6
-    /// 傾きの最大（度）
-    static let maxRotation = 10.0
-    /// `count` 枚を `bounds` の中に、重ならないようばらばらに置く。`reserved`（見出しなど）にもかぶせない。
-    /// 全部置けるまで、大きさを少しずつ小さくしてやり直す
-    static func place(count: Int, in bounds: CGRect, avoiding reserved: [CGRect], seed: UInt64) -> [Placement] {
-        guard count > 0, bounds.width > 0, bounds.height > 0 else { return [] }
-        let freeArea = bounds.width * bounds.height - reserved.reduce(0) { total, area in
-            let overlap = area.intersection(bounds)
-            return total + (overlap.isNull ? 0 : overlap.width * overlap.height)
-        }
-        // 枚数が少ないほど大きく（紙の幅の 6 割まで）
-        var base = min((max(freeArea, 1) * coverage / CGFloat(count)).squareRoot(), bounds.width * 0.6)
-        for _ in 0..<40 {
-            if let placed = attempt(count: count, base: base, in: bounds, avoiding: reserved, seed: seed) { return placed }
-            base *= 0.96
-        }
-        // ここまで小さくしても置けないことはまずないが、念のためマス目に並べる
-        return mosaic(count: count, in: bounds, avoiding: reserved, seed: seed).placements
+    /// すき間に詰める小さな飾りシール
+    struct Filler: Equatable, Sendable {
+        var center: CGPoint
+        var size: CGFloat
+        var rotation: Double
+        /// 飾りの種類と色の番号（描く側で記号と色に割り当てる）
+        var kind: Int
+        var color: Int
     }
 
-    /// 1つの大きさで全部を重ならないように置けるか試す。置けなければ nil
-    private static func attempt(count: Int, base: CGFloat, in bounds: CGRect, avoiding reserved: [CGRect],
-                                seed: UInt64) -> [Placement]? {
-        var random = SplitMix64(state: seed)
-        // 大きい絵から置くと、小さい絵が隙間に入ってきれいに詰まる
-        let sizes = (0..<count).map { _ in base * .random(in: 0.85...1.15, using: &random) }.sorted(by: >)
-        var placed: [Placement] = []
-        var occupied: [CGRect] = reserved
-        for size in sizes {
-            var best: (placement: Placement, frame: CGRect, score: CGFloat)?
-            for _ in 0..<candidates {
-                let rotation = Double.random(in: -maxRotation...maxRotation, using: &random)
-                let half = extent(size: size, rotation: rotation)
-                let area = bounds.insetBy(dx: half, dy: half)
-                guard area.width >= 0, area.height >= 0 else { continue }
-                let center = candidate(half: half, area: area, next: occupied, random: &random)
-                let frame = CGRect(x: center.x - half, y: center.y - half, width: half * 2, height: half * 2)
-                guard area.insetBy(dx: -0.01, dy: -0.01).contains(center) else { continue }
-                // 傾けた絵がおさまる四角どうしが、すき間ぶん離れていること
-                guard !occupied.contains(where: { distance(frame, $0) < gap - 0.01 || $0.intersects(frame) }) else { continue }
-                // ほかの絵や紙の端にできるだけ寄せる（まん中にぽつんと置くと、あとの絵の場所がなくなる）
-                let edge = min(frame.minX - bounds.minX, bounds.maxX - frame.maxX, frame.minY - bounds.minY, bounds.maxY - frame.maxY)
-                let nearest = occupied.reduce(edge) { min($0, distance(frame, $1)) }
-                let placement = Placement(center: center, size: size, rotation: rotation)
-                if best == nil || -nearest > best!.score { best = (placement, frame, -nearest) }
-            }
-            guard let best else { return nil }
-            placed.append(best.placement)
-            occupied.append(best.frame)
-        }
-        return placed.shuffled(using: &random)
-    }
-
-    /// 置き場所の候補。半分は紙の中のどこか、残りは紙の端か、すでに置いた絵（見出し）のとなりにぴったり付ける
-    private static func candidate(half: CGFloat, area: CGRect, next occupied: [CGRect],
-                                  random: inout SplitMix64) -> CGPoint {
-        let anywhere = CGPoint(x: .random(in: area.minX...area.maxX, using: &random),
-                               y: .random(in: area.minY...area.maxY, using: &random))
-        guard Bool.random(using: &random), let anchor = occupied.randomElement(using: &random) else {
-            // 紙の端に付ける
-            switch Int.random(in: 0..<5, using: &random) {
-            case 0: return CGPoint(x: area.minX, y: anywhere.y)
-            case 1: return CGPoint(x: area.maxX, y: anywhere.y)
-            case 2: return CGPoint(x: anywhere.x, y: area.minY)
-            case 3: return CGPoint(x: anywhere.x, y: area.maxY)
-            default: return anywhere
-            }
-        }
-        let offset = half + gap
-        let slideX = CGFloat.random(in: (anchor.minX - half)...(anchor.maxX + half), using: &random)
-        let slideY = CGFloat.random(in: (anchor.minY - half)...(anchor.maxY + half), using: &random)
-        switch Int.random(in: 0..<4, using: &random) {
-        case 0: return CGPoint(x: anchor.maxX + offset, y: slideY)
-        case 1: return CGPoint(x: anchor.minX - offset, y: slideY)
-        case 2: return CGPoint(x: slideX, y: anchor.maxY + offset)
-        default: return CGPoint(x: slideX, y: anchor.minY - offset)
-        }
-    }
-
-    /// 2つの四角のあいだの距離（重なっていれば 0）
-    private static func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
-        let dx = max(0, b.minX - a.maxX, a.minX - b.maxX)
-        let dy = max(0, b.minY - a.maxY, a.minY - b.maxY)
-        return hypot(dx, dy)
-    }
-
-    /// 一辺 `size` の正方形を `rotation` 度傾けたときに、すっぽりおさまる正方形の半分の幅
-    static func extent(size: CGFloat, rotation: Double) -> CGFloat {
-        let radians = rotation * .pi / 180
-        return size / 2 * (abs(cos(radians)) + abs(sin(radians)))
-    }
-
-    // MARK: - パズルのように敷き詰める
-
-    /// この枚数以上なら、シール帳のように重ねずにすき間なく敷き詰める（少ない月は、ばらばらに貼るほうが映える）
-    static let mosaicThreshold = 10
-    /// 敷き詰めるときの、絵と絵のすき間（シールの白いふちどうしがほぼ接するくらい）
-    static let mosaicGap: CGFloat = 2
-
-    struct Mosaic: Equatable {
-        /// 絵を置く場所（count 枚ぶん。大きいマスと小さいマスが混ざり、重ならない）
+    struct Packing: Equatable, Sendable {
+        /// 渡したシールと同じ順の置き場所
         var placements: [Placement]
-        /// 絵が余らなかった空きマス（飾りを置く）。ふつうは 0 か 1
-        var spares: [CGRect]
+        var fillers: [Filler]
+        static let empty = Packing(placements: [], fillers: [])
     }
 
-    /// `count` 枚を、マス目に重ならないようすき間なく敷き詰める。ところどころを 2×2・3×3 の大きいマスにして、
-    /// 余るはずのマスを吸収する（2×2 で小さいマス 3 つぶん、3×3 で 8 つぶん）。`reserved`（見出しなど）にかかるマスは使わない
-    static func mosaic(count: Int, in bounds: CGRect, avoiding reserved: [CGRect], seed: UInt64) -> Mosaic {
-        guard count > 0, bounds.width > 0, bounds.height > 0 else { return Mosaic(placements: [], spares: []) }
-        var random = SplitMix64(state: seed)
-        // 列の数と大きいマスの数の組み合わせを試し、空きマスがいちばん少なくなるものを選ぶ
-        var plans: [(grid: MosaicGrid, large: Int, medium: Int, spare: Int)] = []
-        for columns in 3...10 {
-            let grid = MosaicGrid(bounds: bounds, columns: columns, reserved: reserved)
-            let extra = grid.freeCount - count
-            guard extra >= 0 else { continue }
-            for large in 0...2 where large * 8 <= extra && grid.columns >= 3 {
-                // 大きいマスばかりにならないよう、半分までにする
-                let medium = min((extra - large * 8) / 3, max(0, count / 2 - large))
-                plans.append((grid, large, medium, extra - large * 8 - medium * 3))
-            }
-        }
-        // 空きが少ない順。ただし全部同じ大きさだと単調なので、空きが 1 つ出ても大きいマスが混ざるほうを選ぶ。
-        // 同じなら大きいマスが少ないほう（小さい絵がたくさん並ぶほうがシール帳らしい）
-        func cost(_ plan: (grid: MosaicGrid, large: Int, medium: Int, spare: Int)) -> (Int, Int) {
-            (plan.spare + (plan.large + plan.medium == 0 ? 2 : 0), plan.large + plan.medium)
-        }
-        plans.sort { cost($0) < cost($1) }
+    /// シールの形。絵を収める正方形を resolution × resolution に分け、絵があるマスを true にする
+    struct Shape: Equatable, Sendable {
+        static let resolution = 64
+        let mask: [Bool]
 
-        var best: (tiles: [CGRect], spares: [CGRect])?
-        for plan in plans.prefix(6) {
-            // 大きいマスがうまく収まる並びを、何通りか試す
-            for _ in 0..<12 {
-                let result = layTiles(plan.grid, large: plan.large, medium: plan.medium, count: count, random: &random)
-                if best == nil || result.spares.count < best!.spares.count { best = result }
-                if best!.spares.count <= plan.spare { break }
+        /// 正方形いっぱいの四角（切り抜けなかった絵のカード）
+        static let square = Shape(mask: Array(repeating: true, count: resolution * resolution))
+        /// 円（飾りシール）
+        static let disk: Shape = {
+            let n = resolution
+            let mask = (0..<(n * n)).map { index -> Bool in
+                let x = CGFloat(index % n) + 0.5 - CGFloat(n) / 2, y = CGFloat(index / n) + 0.5 - CGFloat(n) / 2
+                return x * x + y * y <= CGFloat(n * n) / 4
             }
-            if best!.spares.count <= 1 { break }
-        }
-        guard let best else { return Mosaic(placements: [], spares: []) }
-        // どの日が大きいマスになるかは乱数で混ぜる
-        let tiles = best.tiles.shuffled(using: &random)
-        let placements = tiles.map {
-            Placement(center: CGPoint(x: $0.midX, y: $0.midY), size: min($0.width, $0.height) - mosaicGap, rotation: 0)
-        }
-        return Mosaic(placements: placements, spares: best.spares)
-    }
+            return Shape(mask: mask)
+        }()
 
-    /// 3×3 と 2×2 の大きいマスを乱数の位置に置けるだけ置き、残りを小さいマスで埋める
-    private static func layTiles(_ grid: MosaicGrid, large: Int, medium: Int, count: Int,
-                                 random: inout SplitMix64) -> (tiles: [CGRect], spares: [CGRect]) {
-        var used = grid.reservedCells
-        var tiles: [CGRect] = []
-        for (span, wanted) in [(3, large), (2, medium)] {
-            guard grid.columns >= span, grid.rows >= span else { continue }
-            var corners = (0...(grid.rows - span)).flatMap { row in (0...(grid.columns - span)).map { (column: $0, row: row) } }
-            corners.shuffle(using: &random)
-            var placed = 0
-            for corner in corners where placed < wanted && tiles.count < count {
-                let cells = (0..<span).flatMap { dy in (0..<span).map { dx in grid.index(corner.column + dx, corner.row + dy) } }
-                guard cells.allSatisfy({ !used[$0] }) else { continue }
-                for cell in cells { used[cell] = true }
-                tiles.append(grid.rect(column: corner.column, row: corner.row, span: span))
-                placed += 1
+        /// 正方形に対して絵が占める割合
+        var fill: CGFloat { CGFloat(mask.filter { $0 }.count) / CGFloat(mask.count) }
+
+        /// 透明な背景の絵から形を作る（正方形の中に、縦横比を保って中央に収めたときの形）
+        static func of(_ image: CGImage) -> Shape {
+            let n = resolution
+            var alpha = [UInt8](repeating: 0, count: n * n)
+            let drawn = alpha.withUnsafeMutableBytes { buffer -> Bool in
+                guard let context = CGContext(data: buffer.baseAddress, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n,
+                                              space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)
+                else { return false }
+                let scale = CGFloat(n) / CGFloat(max(image.width, image.height))
+                let width = CGFloat(image.width) * scale, height = CGFloat(image.height) * scale
+                context.interpolationQuality = .low
+                context.draw(image, in: CGRect(x: (CGFloat(n) - width) / 2, y: (CGFloat(n) - height) / 2, width: width, height: height))
+                return true
             }
-        }
-        // 残りの空きマスを小さいマスで埋め、絵が足りなくなったら飾りの場所にする
-        var spares: [CGRect] = []
-        for row in 0..<grid.rows {
-            for column in 0..<grid.columns where !used[grid.index(column, row)] {
-                if tiles.count < count {
-                    tiles.append(grid.rect(column: column, row: row, span: 1))
-                } else {
-                    spares.append(grid.rect(column: column, row: row, span: 1))
-                }
-            }
-        }
-        return (tiles, spares)
-    }
-
-    /// 紙を正方形のマス目に分けたもの。縦に余った分は上下に均等に空ける
-    private struct MosaicGrid {
-        let origin: CGPoint
-        let cell: CGFloat
-        let columns: Int, rows: Int
-        /// 見出しなどにかかって使えないマス
-        let reservedCells: [Bool]
-
-        init(bounds: CGRect, columns: Int, reserved: [CGRect]) {
-            let cell = bounds.width / CGFloat(columns)
-            let rows = Int(bounds.height / cell)
-            let origin = CGPoint(x: bounds.minX, y: bounds.minY + (bounds.height - CGFloat(rows) * cell) / 2)
-            self.cell = cell
-            self.columns = columns
-            self.rows = rows
-            self.origin = origin
-            var cells = Array(repeating: false, count: columns * rows)
-            for row in 0..<rows {
-                for column in 0..<columns {
-                    let rect = CGRect(x: origin.x + CGFloat(column) * cell, y: origin.y + CGFloat(row) * cell, width: cell, height: cell)
-                    // マスの 1/4 以上が見出しにかかるなら使わない
-                    cells[row * columns + column] = reserved.contains { area in
-                        let overlap = rect.intersection(area)
-                        return !overlap.isNull && overlap.width * overlap.height > cell * cell * 0.25
+            guard drawn else { return .square }
+            // ビットマップのメモリは画像の上の行から並ぶ。薄いところも拾うよう、しきい値は低めにする
+            let raw = alpha.map { $0 > 16 }
+            guard raw.contains(true) else { return .square }
+            // 星の先のような細いところが形から漏れないよう、1マスぶん外に広げる
+            let mask = (0..<(n * n)).map { index -> Bool in
+                let x = index % n, y = index / n
+                for dy in -1...1 {
+                    for dx in -1...1 {
+                        let nx = x + dx, ny = y + dy
+                        if nx >= 0, nx < n, ny >= 0, ny < n, raw[ny * n + nx] { return true }
                     }
                 }
+                return false
             }
-            reservedCells = cells
+            return Shape(mask: mask)
+        }
+    }
+
+    /// 埋まり具合を数えるマス目の一辺（pt）
+    static let cell: CGFloat = 3
+    /// シールとシール（と見出し）のあいだに空けるすき間（pt）
+    static let gap: CGFloat = 3
+    /// 傾きの最大（度）
+    static let maxRotation = 12.0
+    /// はじめに試す大きさ: シールの面積の合計を、空いている紙の何割にするか（入らなければ1枚ずつ小さくする）
+    static let coverage: CGFloat = 0.62
+    /// 1枚あたりに試す置き場所の数
+    static let candidates = 500
+
+    /// シールの白いふちの太さ（MonthPoster の描き方と合わせる）
+    static func outline(for size: CGFloat) -> CGFloat { max(2, size * 0.035) }
+
+    /// `shapes` のシールを `bounds` の中に重ならないよう敷き詰める。`reserved`（見出しなど）にはかぶせない
+    static func pack(_ shapes: [Shape], in bounds: CGRect, avoiding reserved: [CGRect], seed: UInt64) -> Packing {
+        guard !shapes.isEmpty, bounds.width > cell * 4, bounds.height > cell * 4 else { return .empty }
+        var random = SplitMix64(state: seed)
+        var board = Board(bounds: bounds, reserved: reserved)
+
+        // 大きさの強弱: 主役の数枚を大きく、ほかは中くらい〜小さめ
+        let count = shapes.count
+        let heroes = count == 1 ? 1 : min(3, 1 + count / 8)
+        let heroIndices = Set((0..<count).shuffled(using: &random).prefix(heroes))
+        let weights = (0..<count).map { index -> CGFloat in
+            heroIndices.contains(index) && count > 1
+                ? .random(in: 1.9...2.4, using: &random) : .random(in: 0.65...1.2, using: &random)
+        }
+        // 絵の面積（ふちを含めて少し大きめに数える）の合計が、空いている紙の coverage 割になる大きさ
+        var footprint: CGFloat = 0
+        for (shape, weight) in zip(shapes, weights) {
+            footprint += min(1, shape.fill + 0.12) * weight * weight
+        }
+        let unit = (board.freeArea * coverage / max(footprint, 0.01)).squareRoot()
+        let largest = min(bounds.width, bounds.height) * 0.72
+
+        var placed = [Spot?](repeating: nil, count: count)
+        // 大きい順に置くと、小さいシールが大きいシールのすき間に入る
+        for index in (0..<count).sorted(by: { weights[$0] > weights[$1] }) {
+            var size = min(unit * weights[index], largest)
+            while placed[index] == nil {
+                placed[index] = place(shapes[index], size: size, owner: index, on: &board, random: &random)
+                size *= 0.9
+                if placed[index] == nil && size < cell * 4 {
+                    // ここまで小さくしても入らないことはまずないが、念のため紙の中央に置く
+                    let stamp = Stamp(shape: shapes[index], size: size, rotation: 0)
+                    placed[index] = Spot(size: size, stamp: stamp, column: board.columns / 2, row: board.rows / 2)
+                }
+            }
+        }
+        var spots = placed.map { $0! }
+
+        // すき間を詰める: 1枚ずつ、ぶつからない範囲で少し大きくする（近くに少しずらしてもよい）。
+        // 小さいシールばかり大きくなって強弱が消えないよう、はじめの大きさの 1.5 倍までにする
+        let limits = spots.map { min($0.size * 1.5, largest) }
+        for _ in 0..<14 {
+            var grew = false
+            for index in (0..<count).shuffled(using: &random) {
+                let spot = spots[index]
+                let size = spot.size * 1.06
+                guard size <= limits[index] else { continue }
+                board.clear(owner: index)
+                let stamp = Stamp(shape: shapes[index], size: size, rotation: spot.stamp.rotation)
+                let moves = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1), (2, 0), (-2, 0), (0, 2), (0, -2)]
+                if let move = moves.first(where: { board.fits(stamp.clearance, column: spot.column + $0.0, row: spot.row + $0.1) }) {
+                    spots[index] = Spot(size: size, stamp: stamp, column: spot.column + move.0, row: spot.row + move.1)
+                    grew = true
+                }
+                board.stamp(spots[index].stamp.body, column: spots[index].column, row: spots[index].row, owner: index)
+            }
+            if !grew { break }
         }
 
-        var freeCount: Int { reservedCells.filter { !$0 }.count }
+        // 残ったすき間に飾りシールを詰める（シールが少ない月に飾りばかりにならないよう、数は枚数に合わせる）
+        var fillers: [Filler] = []
+        var misses = 0
+        let maxFillers = min(36, 10 + count)
+        while fillers.count < maxFillers && misses < 30 {
+            let size = CGFloat.random(in: 13...24, using: &random)
+            if let spot = place(.disk, size: size, owner: Board.decoration, on: &board, random: &random, tries: 160) {
+                fillers.append(Filler(center: board.point(column: spot.column, row: spot.row), size: size, rotation: spot.stamp.rotation,
+                                      kind: .random(in: 0..<8, using: &random), color: .random(in: 0..<8, using: &random)))
+                misses = 0
+            } else {
+                misses += 1
+            }
+        }
+        let placements = spots.map {
+            Placement(center: board.point(column: $0.column, row: $0.row), size: $0.size, rotation: $0.stamp.rotation)
+        }
+        return Packing(placements: placements, fillers: fillers)
+    }
 
-        func index(_ column: Int, _ row: Int) -> Int { row * columns + column }
+    /// 置いたシール1枚
+    private struct Spot {
+        let size: CGFloat
+        let stamp: Stamp
+        let column: Int, row: Int
+    }
 
-        func rect(column: Int, row: Int, span: Int) -> CGRect {
-            CGRect(x: origin.x + CGFloat(column) * cell, y: origin.y + CGFloat(row) * cell,
-                   width: cell * CGFloat(span), height: cell * CGFloat(span))
+    /// 1枚を、ぶつからずにまわりへいちばんくっつく場所に置く。置けなければ nil
+    private static func place(_ shape: Shape, size: CGFloat, owner: Int, on board: inout Board, random: inout SplitMix64,
+                              tries: Int = candidates) -> Spot? {
+        // 角度は数通りだけ用意し、それぞれの形のマス目を先に作っておく
+        let stamps = (0..<3).map { _ in
+            Stamp(shape: shape, size: size, rotation: .random(in: -maxRotation...maxRotation, using: &random))
+        }
+        var best: (stamp: Stamp, column: Int, row: Int, score: CGFloat)?
+        for _ in 0..<tries {
+            let stamp = stamps[Int.random(in: 0..<stamps.count, using: &random)]
+            let column = Int.random(in: 0..<board.columns, using: &random)
+            let row = Int.random(in: 0..<board.rows, using: &random)
+            guard board.fits(stamp.clearance, column: column, row: row) else { continue }
+            // まわりの輪がどれだけ埋まっているか（紙の外も埋まっているとみなす）。少しだけ乱数を混ぜて、毎回同じ形にならないように
+            let score = board.contact(stamp.ring, column: column, row: row) + .random(in: 0...0.12, using: &random)
+            if best == nil || score > best!.score { best = (stamp, column, row, score) }
+        }
+        guard let best else { return nil }
+        board.stamp(best.stamp.body, column: best.column, row: best.row, owner: owner)
+        return Spot(size: size, stamp: best.stamp, column: best.column, row: best.row)
+    }
+
+    /// 1つの大きさ・角度のシールが覆うマス（中心からのずれ）
+    struct Stamp {
+        let rotation: Double
+        /// 絵と白いふち
+        let body: [(Int, Int)]
+        /// body にすき間を足したもの（ほかのシールとぶつからないか調べる）
+        let clearance: [(Int, Int)]
+        /// clearance のすぐ外側の輪（まわりにくっついているかを数える）
+        let ring: [(Int, Int)]
+
+        init(shape: Shape, size: CGFloat, rotation: Double) {
+            self.rotation = rotation
+            let outline = CollageLayout.outline(for: size)
+            let bodySteps = Int((outline / cell).rounded(.up))
+            let gapSteps = Int((gap / cell).rounded(.up))
+            let radius = Int((size / 2 * 1.42 / cell).rounded(.up)) + bodySteps + gapSteps + 1
+            let width = radius * 2 + 1
+            var bits = [Bool](repeating: false, count: width * width)
+            let n = Shape.resolution
+            let radians = rotation * .pi / 180
+            let cosine = cos(radians), sine = sin(radians)
+            for y in 0..<width {
+                for x in 0..<width {
+                    // 画面上の点を、シールの傾きの逆に回して、絵の中のどこにあたるか調べる
+                    let px = CGFloat(x - radius) * cell, py = CGFloat(y - radius) * cell
+                    let u = px * cosine + py * sine, v = -px * sine + py * cosine
+                    let mx = Int((u / size + 0.5) * CGFloat(n)), my = Int((v / size + 0.5) * CGFloat(n))
+                    if mx >= 0, mx < n, my >= 0, my < n, shape.mask[my * n + mx] { bits[y * width + x] = true }
+                }
+            }
+            func grow(_ bits: [Bool], by steps: Int) -> [Bool] {
+                var current = bits
+                for _ in 0..<steps {
+                    var next = current
+                    for y in 0..<width {
+                        for x in 0..<width where !current[y * width + x] {
+                            if (x > 0 && current[y * width + x - 1]) || (x < width - 1 && current[y * width + x + 1])
+                                || (y > 0 && current[(y - 1) * width + x]) || (y < width - 1 && current[(y + 1) * width + x]) {
+                                next[y * width + x] = true
+                            }
+                        }
+                    }
+                    current = next
+                }
+                return current
+            }
+            func offsets(_ bits: [Bool]) -> [(Int, Int)] {
+                (0..<bits.count).filter { bits[$0] }.map { ($0 % width - radius, $0 / width - radius) }
+            }
+            let bodyBits = grow(bits, by: bodySteps)
+            let clearanceBits = grow(bodyBits, by: gapSteps)
+            let outer = grow(clearanceBits, by: 1)
+            body = offsets(bodyBits)
+            clearance = offsets(clearanceBits)
+            ring = offsets(zip(outer, clearanceBits).map { $0 && !$1 })
+        }
+    }
+
+    /// 紙をマス目に分けて、シールや見出しで埋まったマスを覚えておく
+    private struct Board {
+        /// マスの持ち主: 空き・見出し・飾り、または何枚目のシールか
+        static let free = -1, reserved = -2, decoration = -3
+        let origin: CGPoint
+        let columns: Int, rows: Int
+        var owners: [Int]
+
+        init(bounds: CGRect, reserved: [CGRect]) {
+            origin = bounds.origin
+            columns = Int(bounds.width / cell)
+            rows = Int(bounds.height / cell)
+            owners = [Int](repeating: Board.free, count: columns * rows)
+            for row in 0..<rows {
+                for column in 0..<columns {
+                    let p = CGPoint(x: origin.x + (CGFloat(column) + 0.5) * cell, y: origin.y + (CGFloat(row) + 0.5) * cell)
+                    if reserved.contains(where: { $0.contains(p) }) { owners[row * columns + column] = Board.reserved }
+                }
+            }
+        }
+
+        var freeArea: CGFloat { CGFloat(owners.filter { $0 == Board.free }.count) * cell * cell }
+
+        func point(column: Int, row: Int) -> CGPoint {
+            CGPoint(x: origin.x + (CGFloat(column) + 0.5) * cell, y: origin.y + (CGFloat(row) + 0.5) * cell)
+        }
+
+        func fits(_ offsets: [(Int, Int)], column: Int, row: Int) -> Bool {
+            for (dx, dy) in offsets {
+                let x = column + dx, y = row + dy
+                // すき間ごと紙の中に収める
+                guard x >= 0, x < columns, y >= 0, y < rows else { return false }
+                if owners[y * columns + x] != Board.free { return false }
+            }
+            return true
+        }
+
+        func contact(_ offsets: [(Int, Int)], column: Int, row: Int) -> CGFloat {
+            guard !offsets.isEmpty else { return 0 }
+            var touching = 0
+            for (dx, dy) in offsets {
+                let x = column + dx, y = row + dy
+                if x < 0 || x >= columns || y < 0 || y >= rows || owners[y * columns + x] != Board.free { touching += 1 }
+            }
+            return CGFloat(touching) / CGFloat(offsets.count)
+        }
+
+        mutating func stamp(_ offsets: [(Int, Int)], column: Int, row: Int, owner: Int) {
+            for (dx, dy) in offsets {
+                let x = column + dx, y = row + dy
+                if x >= 0, x < columns, y >= 0, y < rows, owners[y * columns + x] == Board.free { owners[y * columns + x] = owner }
+            }
+        }
+
+        /// そのシールが覆っていたマスを空ける
+        mutating func clear(owner: Int) {
+            for index in owners.indices where owners[index] == owner { owners[index] = Board.free }
         }
     }
 }
