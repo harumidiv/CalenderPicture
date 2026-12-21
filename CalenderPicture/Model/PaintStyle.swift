@@ -89,7 +89,11 @@ nonisolated enum PaintStyle: String, CaseIterable, Identifiable {
 
     /// 写真をこの塗り方の絵に変換する。描けなかったとき（Metal が使えないなど）はクレヨンで描く
     func apply(to cgImage: CGImage) -> CrayonResult? {
-        let canvas = CrayonFilter.canvas(for: cgImage)
-        return paint(canvas) ?? CrayonFilter.apply(canvas: canvas)
+        apply(canvas: CrayonFilter.canvas(for: cgImage))
+    }
+
+    /// 下ごしらえ済みの写真をこの塗り方の絵に変換する。描けなかったときはクレヨンで描く
+    func apply(canvas: CrayonFilter.Canvas) -> CrayonResult? {
+        paint(canvas) ?? CrayonFilter.apply(canvas: canvas)
     }
 }
