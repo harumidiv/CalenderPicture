@@ -22,8 +22,8 @@ struct ContentView: View {
     @State private var confirmsDelete = false
     /// 未登録の日も山に混ぜるか（次に開いたときも覚えておく）
     @AppStorage("showsEmptyDays") private var showsEmptyDays = false
-    /// 起動時に塗り方を選ばせる。起動引数 -paintStyle で指定されたとき（UI テストなど）は出さない
-    @State private var choosesPaintStyle = !ProcessInfo.processInfo.arguments.contains("-\(PaintStyle.storageKey)")
+    /// 塗り方を選ぶシートを出しているか（メニューの「塗り方を選ぶ」から開く。登録画面でも選べるので起動時には出さない）
+    @State private var choosesPaintStyle = false
 
     /// 山に積むカード（日付の昇順）。未登録の日も混ぜるときは、一番古い登録（少なくとも今月の1日）から今日までの毎日
     private var items: [CardDeck.Item] {
