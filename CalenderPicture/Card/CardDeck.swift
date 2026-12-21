@@ -21,6 +21,8 @@ struct CardDeck: View {
         let drawing: Data
         let original: Data
         let version: Date
+        /// 描いた塗り方（傾けたときの光り方を決める）。古い登録では nil
+        var style: PaintStyle?
     }
 
     let items: [Item]
@@ -42,6 +44,9 @@ struct CardDeck: View {
     @State private var generation = 0
     /// スワイプの途中か（始まりを1回だけ検出するため）
     @State private var isDragging = false
+    /// スワイプの途中で、離せばめくれる距離まで引っぱっているか（超えた・戻ったときに振動で知らせる）
+    @State private var isPastThreshold = false
+    @State private var haptics = CardHaptics()
 
     private struct PulledCard {
         let key: DayKey
@@ -104,14 +109,22 @@ struct CardDeck: View {
             .onChanged { value in
                 if !isDragging {
                     isDragging = true
+                    isPastThreshold = false
+                    haptics.prepare()
                     // 前のカードを戻している途中なら、待たずにその場で終わらせて、すぐ次をめくれるようにする
                     finishInFlightAnimation()
                 }
                 let offset = CardDeckGesture.offset(for: value.translation.width, canGoNext: canMove, canGoPrevious: canMove)
                 drag = min(max(offset, -pullOut), pullOut)
+                let past = canMove && abs(value.translation.width) > width * CardDeckGesture.distanceThreshold
+                if past != isPastThreshold {
+                    isPastThreshold = past
+                    haptics.crossedThreshold()
+                }
             }
             .onEnded { value in
                 isDragging = false
+                isPastThreshold = false
                 let outcome = CardDeckGesture.outcome(
                     translation: value.translation.width,
                     predictedEnd: value.predictedEndTranslation.width,
@@ -140,6 +153,7 @@ struct CardDeck: View {
             generation += 1
             let current = generation
             pendingSelection = newSelection
+            haptics.pullOut()
             // 1. 山の横まで引き出しきる
             withAnimation(.spring(duration: 0.14, bounce: 0)) {
                 drag = side
@@ -152,9 +166,12 @@ struct CardDeck: View {
                     selection = newSelection
                     drag = 0
                 }
-                // 3. 山の位置へ差し込む
-                withAnimation(.spring(duration: 0.28, bounce: 0.15)) {
+                // 3. 山の位置へ差し込む。ほぼ収まったところで「トン」と振動させる
+                withAnimation(.spring(duration: 0.28, bounce: 0.15), completionCriteria: .logicallyComplete) {
                     pulled = nil
+                } completion: {
+                    guard current == generation else { return }
+                    haptics.tuckIn()
                 }
             }
         }

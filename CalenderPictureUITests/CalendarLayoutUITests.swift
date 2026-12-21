@@ -11,7 +11,8 @@ final class CalendarLayoutUITests: XCTestCase {
     }
 
     /// 横向きでも、スクロールすれば月末の日をタップできる（6行になる月でも最終行が切れない）
-    func testLastDayReachableInLandscape() {
+    func testLastDayReachableInLandscape() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .phone, "iPhone は縦向き固定")
         let app = XCUIApplication()
         app.launchArguments = ["-paintStyle", "crayon", "-inMemoryStore"]
         app.launch()

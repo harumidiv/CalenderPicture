@@ -160,11 +160,7 @@ final class CardUITests: XCTestCase {
         // 画像を書き出し終わるとボタンが押せるようになる
         expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: copy)
         waitForExpectations(timeout: 10)
-        saveScreenshot("share-photo")
-
-        app.buttons["share-background"].tap()
-        sleep(1)
-        saveScreenshot("share-plain")
+        saveScreenshot("share")
 
         copy.tap()
         XCTAssertTrue(app.staticTexts["share-toast"].waitForExistence(timeout: 5))
@@ -189,16 +185,10 @@ final class CardUITests: XCTestCase {
         copy.tap()
         XCTAssertTrue(app.staticTexts["month-share-toast"].waitForExistence(timeout: 5))
 
-        // おかわりで同じ絵を上から貼り足せる（回数には上限がある）
-        let more = app.buttons["month-share-more"]
-        more.tap()
-        more.tap()
-        XCTAssertEqual(more.value as? String, "2回")
+        // シャッフルで並べ方を変えられる
+        app.buttons["month-share-shuffle"].tap()
         sleep(1)
-        saveScreenshot("month-share-more")
-        for _ in 0..<5 where more.isEnabled { more.tap() }
-        XCTAssertEqual(more.value as? String, "5回")
-        XCTAssertFalse(more.isEnabled)
+        saveScreenshot("month-share-shuffled")
         app.buttons["month-share-close"].tap()
         XCTAssertTrue(app.buttons["month-share-close"].waitForNonExistence(timeout: 5))
     }

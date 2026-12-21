@@ -7,6 +7,14 @@
 
 import UIKit
 
+/// 塗り方を選ぶ前の下ごしらえを済ませた写真。塗り方を変えて描き直すときは使い回す（下ごしらえは重い）
+/// 中身は作った後に変えないので、スレッドをまたいで渡してよい
+nonisolated struct PreparedPhoto: @unchecked Sendable {
+    /// 保存する元写真（向き補正・縮小済み）
+    let original: CGImage
+    let canvas: CrayonFilter.Canvas
+}
+
 nonisolated enum EntryImageProcessor {
     /// クレヨン変換に渡す写真の長辺
     static let crayonInputLongSide: CGFloat = 1200
@@ -37,15 +45,26 @@ nonisolated enum EntryImageProcessor {
         UIImage(cgImage: original).uprightCGImage(maxSize: crayonInputLongSide)
     }
 
-    /// 元写真（向き補正・縮小済み）から変換入力を作って変換する。
-    private static func process(original: CGImage, style: PaintStyle) -> EncodedEntryImages? {
-        guard let input = paintInput(original: original),
-              let crayon = style.apply(to: input)
-        else { return nil }
-        return encode(original: original, crayon: crayon)
+    /// 写真ライブラリから読んだデータを読み込み、下ごしらえまで済ませる。失敗したら nil。
+    static func prepare(data: Data) -> PreparedPhoto? {
+        ImageDownsampler.downsample(data, maxPixelSize: originalLongSide).flatMap(prepare(original:))
     }
 
-    static func encode(original: CGImage, crayon: CrayonResult) -> EncodedEntryImages? {
+    /// 下ごしらえ済みの写真を塗り方の絵に変換する。失敗したら nil。
+    static func process(_ photo: PreparedPhoto, style: PaintStyle) -> EncodedEntryImages? {
+        style.apply(canvas: photo.canvas).flatMap { encode(original: photo.original, crayon: $0, style: style) }
+    }
+
+    private static func prepare(original: CGImage) -> PreparedPhoto? {
+        paintInput(original: original).map { PreparedPhoto(original: original, canvas: CrayonFilter.canvas(for: $0)) }
+    }
+
+    /// 元写真（向き補正・縮小済み）から変換入力を作って変換する。
+    private static func process(original: CGImage, style: PaintStyle) -> EncodedEntryImages? {
+        prepare(original: original).flatMap { process($0, style: style) }
+    }
+
+    static func encode(original: CGImage, crayon: CrayonResult, style: PaintStyle? = nil) -> EncodedEntryImages? {
         guard let drawing = UIImage(cgImage: crayon.drawing).jpegData(compressionQuality: jpegQuality),
               let originalData = UIImage(cgImage: original).jpegData(compressionQuality: jpegQuality)
         else { return nil }
@@ -55,6 +74,6 @@ nonisolated enum EntryImageProcessor {
                 .flatMap { UIImage(cgImage: $0).pngData() }
         }
         return EncodedEntryImages(drawing: drawing, original: originalData,
-                                  character: png(crayon.character), cutout: png(crayon.photoCutout))
+                                  character: png(crayon.character), cutout: png(crayon.photoCutout), style: style)
     }
 }

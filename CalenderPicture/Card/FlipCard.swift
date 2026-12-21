@@ -15,6 +15,10 @@ struct FlipCard: View {
     var isAccessible = true
     /// 表面の絵の下に添える小さな文字（日付）
     var footnote: String?
+    /// UI テストで探すときの ID（山のカード以外で使うとき、山のカードと区別する）
+    var identifier = "card"
+    /// 表の絵の塗り方。傾けると光る塗り方なら、端末の傾きに合わせて色や光が動く
+    var sheen: PaintStyle?
 
     var body: some View {
         let angle = isFlipped ? 180.0 : 0.0
@@ -32,7 +36,7 @@ struct FlipCard: View {
         .accessibilityValue(isFlipped ? "back" : "front")
         .accessibilityHint("タップで裏返す")
         .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier(isAccessible ? "card" : "card-under")
+        .accessibilityIdentifier(isAccessible ? identifier : "\(identifier)-under")
         .accessibilityHidden(!isAccessible)
     }
 
@@ -47,6 +51,7 @@ struct FlipCard: View {
         card {
             VStack(spacing: 6) {
                 front.resizable().scaledToFit()
+                    .tiltSheen(sheen)
                 if let footnote {
                     Text(footnote)
                         .font(.system(.caption, design: .rounded))

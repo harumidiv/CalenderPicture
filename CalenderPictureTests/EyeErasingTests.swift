@@ -1,5 +1,5 @@
 //
-//  FaceSofteningTests.swift
+//  EyeErasingTests.swift
 //  CalenderPictureTests
 //
 
@@ -8,12 +8,9 @@ import Testing
 import UIKit
 @testable import CalenderPicture
 
-struct FaceSofteningTests {
+struct EyeErasingTests {
     static let skin = UIColor(red: 0.85, green: 0.68, blue: 0.58, alpha: 1)
     static let skinLuma: CGFloat = 0.299 * 0.85 + 0.587 * 0.68 + 0.114 * 0.58
-    /// 顔の枠（Core Image 座標）
-    static let face = CGRect(x: 150, y: 150, width: 300, height: 300)
-
     /// 肌色の顔に、暗い目・眉・口がある 600×600 の画像
     func makeFace() -> CIImage {
         let format = UIGraphicsImageRendererFormat()
@@ -41,18 +38,19 @@ struct FaceSofteningTests {
         return CGFloat(0.299 * pixel[0] + 0.587 * pixel[1] + 0.114 * pixel[2])
     }
 
-    /// 顔のパーツの暗さが広がって、顔全体が肌より暗くならない
-    @Test func softenedFaceKeepsSkinBrightness() {
-        let softened = CrayonFilter.softenFaces([Self.face], in: makeFace())
-        let center = Self.face.insetBy(dx: 75, dy: 75)
-        #expect(luma(of: softened, in: center) > Self.skinLuma - 0.03)
+    /// 目の位置が肌の明るさに近くなる（暗い穴として残らない）
+    @Test func erasedEyeBecomesSkin() {
+        // 左目（UIKit の x 205〜255, y 255〜285）を Core Image 座標にして、検出時と同じように少し広げた枠
+        let erased = CrayonFilter.eraseEyes([CGRect(x: 185, y: 300, width: 90, height: 60)], in: makeFace())
+        let eye = CGRect(x: 225, y: 325, width: 10, height: 10)
+        #expect(luma(of: erased, in: eye) > Self.skinLuma - 0.06)
     }
 
-    /// 目の位置も肌の明るさに近くなる（暗い穴として残らない）
-    @Test func softenedFaceRemovesDarkEyes() {
-        let softened = CrayonFilter.softenFaces([Self.face], in: makeFace())
-        // 左目の中心（UIKit の y = 270 は Core Image では 600 - 270）
-        let eye = CGRect(x: 225, y: 325, width: 10, height: 10)
-        #expect(luma(of: softened, in: eye) > Self.skinLuma - 0.06)
+    /// 目以外のパーツ（口）はそのまま残る
+    @Test func erasingEyesKeepsMouth() {
+        let erased = CrayonFilter.eraseEyes([CGRect(x: 185, y: 300, width: 90, height: 60)], in: makeFace())
+        // 口の中心（UIKit の y = 375 は Core Image では 600 - 375）
+        let mouth = CGRect(x: 295, y: 220, width: 10, height: 10)
+        #expect(luma(of: erased, in: mouth) < 0.2)
     }
 }

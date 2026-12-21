@@ -74,13 +74,11 @@ nonisolated enum CrayonFilter {
             .concatenating(.init(scaleX: scale, y: scale))
         let extent = CGRect(x: 0, y: 0, width: canvasBox.width * scale, height: canvasBox.height * scale).integral
 
-        var image = source.clampedToExtent().transformed(by: toCanvas)
+        // 目は描かない（周りの肌色で塗りつぶす。輪郭線も目の部分は拾わなくなる）
+        let eyes = detectEyes(in: cgImage).map { $0.applying(toCanvas) }
+        var image = eraseEyes(eyes, in: source.clampedToExtent().transformed(by: toCanvas))
         // 写真の外側は主役なし（写真の端で切れた主役はそこで途切れる）
         let mask = subjectMask.composited(over: CIImage(color: .black)).transformed(by: toCanvas)
-        let faces = detectFaces(in: cgImage, extent: sourceExtent).map { $0.applying(toCanvas) }
-
-        // 顔の中だけ強くぼかし、目鼻口などの小さなパーツを消す（髪や陰影などの大きな形は残る）
-        image = softenFaces(faces, in: image)
 
         // 暗い写真は、主役の中間の明るさだけを持ち上げる（黒と白の点や色味は変えない）
         let subjectBox = box.applying(toCanvas)
@@ -97,9 +95,9 @@ nonisolated enum CrayonFilter {
     static func apply(canvas: Canvas) -> CrayonResult? {
         let (image, mask, subjectBox, extent, unit) = (canvas.image, canvas.mask, canvas.subjectBox, canvas.extent, canvas.unit)
 
-        // 3. 主役の色だけでパレットを作り、大胆に減色して数色の塊にする
+        // 3. 主役の色だけでパレットを作り、減色して色の塊にする
         let palette = makePalette(from: image, mask: mask, in: subjectBox)
-        let detail: CGFloat = 70  // 主役を何 px まで縮めて単純化するか。小さいほど大胆
+        let detail: CGFloat = 220  // 主役を何 px まで縮めて単純化するか。小さいほど大胆
         var flat = simplified(image, palette: palette, scale: detail / max(subjectBox.width, subjectBox.height), unit: unit)
 
         // 塗りの境界をガタつかせて手塗り感を出す
@@ -111,8 +109,11 @@ nonisolated enum CrayonFilter {
             kCIInputScaleKey: 6 * unit,
         ])
 
-        // 4. パステルの質感 = 紙の凹凸（細かい粒）+ いろいろな向きの短いストローク
-        let grain = crayonGrain(extent: extent, unit: unit)
+        // 4. クレヨンの質感 = 紙の凹凸（細かい粒）+ いろいろな向きの短いストローク
+        // 筆圧で乗り方を変える。軽い所は紙の山にだけ色が乗って紙が透け、強い所は向きを変えて重ね塗りして埋まる
+        let edges = regionEdges(of: flat)
+        let pressure = pressureMap(flat: flat, edges: edges, extent: extent, unit: unit)
+        let grain = pressed(crayonGrain(extent: extent, unit: unit), pressure: pressure, extent: extent, unit: unit)
 
         // シルエットも単純化し、縁を粒でガサガサにする
         let softMask = mask
@@ -140,6 +141,37 @@ nonisolated enum CrayonFilter {
         drawing = paper.applyingFilter("CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: drawing,
             kCIInputMaskImageKey: gain(grain, k: 4, bias: -2.9),
+        ])
+
+        // 塗り分けの境目と輪郭を、その色を濃くしたクレヨンの線でなぞって形を読めるようにする
+        let silhouetteEdges = gain(softMask.applyingFilter("CIEdges", parameters: [kCIInputIntensityKey: 6])
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0]), k: 3, bias: 0)
+        // 目鼻口や服のしわなど、減色で消える細かい形は写真の明暗の境目から拾う
+        let sketch = gain(
+            image.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0])
+                .applyingGaussianBlur(sigma: 1.5 * unit)
+                .applyingFilter("CIEdges", parameters: [kCIInputIntensityKey: 5]),
+            k: 2.5, bias: -0.5)
+            .applyingFilter("CIDisplacementDistortion", parameters: [
+                "inputDisplacementImage": wobble,
+                kCIInputScaleKey: 6 * unit,
+            ])
+        let outline = gain(
+            edges.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: silhouetteEdges])
+                .applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: sketch])
+                .applyingGaussianBlur(sigma: 1.2 * unit),
+            k: 5, bias: -0.6)
+            // 線も紙の粒で途切れさせる
+            .applyingFilter("CIMultiplyCompositing", parameters: [
+                kCIInputBackgroundImageKey: gain(grain, k: -2.5, bias: 2.1),
+            ])
+        let ink = flat.applyingFilter("CIColorControls", parameters: [
+            kCIInputSaturationKey: 1.2,
+            kCIInputBrightnessKey: -0.3,
+        ])
+        drawing = ink.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: drawing,
+            kCIInputMaskImageKey: outline,
         ])
 
         // 5. 紙の上に主役だけを置く
@@ -235,13 +267,47 @@ nonisolated enum CrayonFilter {
                       width: CGFloat(maxX - minX + 1) / s, height: CGFloat(maxY - minY + 1) / s)
     }
 
-    /// 顔の矩形（Core Image 座標）
-    private static func detectFaces(in cgImage: CGImage, extent: CGRect) -> [CGRect] {
-        let request = VNDetectFaceRectanglesRequest()
+    /// 目の矩形（Core Image 座標）。まつげやアイラインまで含むよう少し広げてある
+    private static func detectEyes(in cgImage: CGImage) -> [CGRect] {
+        let request = VNDetectFaceLandmarksRequest()
         try? VNImageRequestHandler(cgImage: cgImage).perform([request])
-        // Vision の座標は左下原点の正規化座標なので Core Image とそのまま対応する
-        return (request.results ?? []).map {
-            VNImageRectForNormalizedRect($0.boundingBox, Int(extent.width), Int(extent.height))
+        let size = CGSize(width: cgImage.width, height: cgImage.height)
+        // Vision の座標は左下原点なので Core Image とそのまま対応する
+        return (request.results ?? []).flatMap { face in
+            [face.landmarks?.leftEye, face.landmarks?.rightEye].compactMap { eye -> CGRect? in
+                guard let points = eye?.pointsInImage(imageSize: size), !points.isEmpty else { return nil }
+                let xs = points.map(\.x), ys = points.map(\.y)
+                let box = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+                return box.insetBy(dx: -box.width * 0.4, dy: -max(box.height, box.width * 0.3))
+            }
+        }
+    }
+
+    /// 目の楕円を、すぐ下の頬の肌色で塗りつぶす（陰影が少し残るよう、ぼかした写真を混ぜる）
+    static func eraseEyes(_ eyes: [CGRect], in image: CIImage) -> CIImage {
+        eyes.reduce(image) { result, box in
+            let cheek = CGRect(x: box.minX, y: box.minY - box.height * 1.2, width: box.width, height: box.height)
+            let skin = image
+                .applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: cheek)])
+                .clampedToExtent()
+            let fill = image.applyingGaussianBlur(sigma: box.height)
+                .applyingFilter("CIMix", parameters: [
+                    kCIInputBackgroundImageKey: skin,
+                    kCIInputAmountKey: 0.25,
+                ])
+            let gradient = CIFilter.radialGradient()
+            gradient.center = .zero
+            gradient.radius0 = 0.7
+            gradient.radius1 = 1
+            gradient.color0 = .white
+            gradient.color1 = .black
+            let ellipse = gradient.outputImage!
+                .transformed(by: CGAffineTransform(scaleX: box.width / 2, y: box.height / 2)
+                    .concatenating(.init(translationX: box.midX, y: box.midY)))
+            return fill.applyingFilter("CIBlendWithMask", parameters: [
+                kCIInputBackgroundImageKey: result,
+                kCIInputMaskImageKey: ellipse,
+            ])
         }
     }
 
@@ -285,7 +351,7 @@ nonisolated enum CrayonFilter {
     // MARK: - 単純化
 
     /// 主役の部分から代表色を k-means で抽出し、クレヨンらしく彩度を上げたパレットを作る
-    private static func makePalette(from image: CIImage, mask: CIImage, in box: CGRect, count: Int = 6) -> CIImage {
+    private static func makePalette(from image: CIImage, mask: CIImage, in box: CGRect, count: Int = 10) -> CIImage {
         let s = 100 / max(box.width, box.height)
         let subject = image
             .applyingFilter("CIBlendWithMask", parameters: [
@@ -329,45 +395,7 @@ nonisolated enum CrayonFilter {
             .transformed(by: .init(scaleX: 1 / scale, y: 1 / scale))
         // ぼかして再度減色し、カクカクした境界を滑らかな曲線にする
         let smooth = palettize(blocky.applyingGaussianBlur(sigma: 0.5 / scale))
-        return palettize(smooth.applyingGaussianBlur(sigma: 8 * unit))
-    }
-
-    /// 顔の楕円領域を強くぼかし、肌の平均色に少し寄せる（パーツの影が暗い穴として残らないように）
-    static func softenFaces(_ faces: [CGRect], in image: CIImage) -> CIImage {
-        var result = image
-        for box in faces {
-            // 目・眉・鼻の穴・口など、肌より暗い小さなパーツを周りの肌の色で埋めてからぼかす
-            // （そのままぼかすと、パーツの暗さが顔全体に広がって暗く濁る）
-            let filled = image.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: box.width * 0.06])
-            // 鼻〜頬の帯から肌色を取る（埋めた後の画像から取るので、鼻の穴や影で暗くならない）
-            let sample = CGRect(x: box.minX + box.width * 0.2, y: box.minY + box.height * 0.3,
-                                width: box.width * 0.6, height: box.height * 0.25)
-            let skin = filled
-                .applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: sample)])
-                .clampedToExtent()
-            let blurred = filled.applyingGaussianBlur(sigma: box.width * 0.12)
-                .applyingFilter("CIMix", parameters: [
-                    kCIInputBackgroundImageKey: skin,
-                    kCIInputAmountKey: 0.5,
-                ])
-
-            // 顔枠の内側ほど強くぼかす楕円マスク
-            let mask = CIFilter.radialGradient()
-            mask.center = .zero
-            mask.radius0 = 0.6
-            mask.radius1 = 1
-            mask.color0 = .white
-            mask.color1 = .black
-            let ellipse = mask.outputImage!
-                .transformed(by: CGAffineTransform(scaleX: box.width * 0.6, y: box.height * 0.65)
-                    .concatenating(.init(translationX: box.midX, y: box.midY)))
-
-            result = blurred.applyingFilter("CIBlendWithMask", parameters: [
-                kCIInputBackgroundImageKey: result,
-                kCIInputMaskImageKey: ellipse,
-            ])
-        }
-        return result
+        return palettize(smooth.applyingGaussianBlur(sigma: 4 * unit))
     }
 
     // MARK: - テクスチャ
@@ -393,6 +421,54 @@ nonisolated enum CrayonFilter {
         return strokes.applyingFilter("CIMix", parameters: [
             kCIInputBackgroundImageKey: tooth,
             kCIInputAmountKey: 0.5,
+        ])
+    }
+
+    /// 塗り分けの境目の強さ（0〜1 のグレー）
+    private static func regionEdges(of flat: CIImage) -> CIImage {
+        gain(flat.applyingFilter("CIEdges", parameters: [kCIInputIntensityKey: 4])
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0]),
+             k: 3, bias: 0)
+    }
+
+    /// 筆圧（0〜1 のグレー）。暗い色・色の境目ほど強く押し、手の揺らぎで場所ごとにむらを出す
+    private static func pressureMap(flat: CIImage, edges: CIImage, extent: CGRect, unit: CGFloat) -> CIImage {
+        let luma = flat.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0])
+        // 暗いほど強い: 明るさ 0.2 → 0.57、0.9 → 0.18
+        let byTone = gain(luma, k: -0.55, bias: 0.68)
+        // 塗り分けの境目に沿って濃く塗り込み、形をはっきりさせる
+        let nearEdges = edges.applyingGaussianBlur(sigma: 3 * unit)
+            .applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 0.35, y: 0, z: 0, w: 0),
+                                                          "inputGVector": CIVector(x: 0, y: 0.35, z: 0, w: 0),
+                                                          "inputBVector": CIVector(x: 0, y: 0, z: 0.35, w: 0)])
+        let hand = gain(
+            noise(seed: 6, extent: extent)
+                .transformed(by: .init(scaleX: 60 * unit, y: 60 * unit))
+                .applyingGaussianBlur(sigma: 30 * unit),
+            k: 1.2, bias: -0.45)
+        return byTone
+            .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: nearEdges])
+            .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: hand])
+            .settingAlphaOne(in: extent)
+            .applyingFilter("CIColorClamp")
+    }
+
+    /// 筆圧に応じて質感を変える（値が小さいほどクレヨンが乗る）
+    private static func pressed(_ grain: CIImage, pressure: CIImage, extent: CGRect, unit: CGFloat) -> CIImage {
+        // 強い所は向きを変えたストロークを重ね、交差した所だけ色が増える
+        let crossed = grain.applyingFilter("CIMinimumCompositing", parameters: [
+            kCIInputBackgroundImageKey: streaks(seed: 5, angle: .pi * 0.9, unit: unit, extent: extent),
+        ])
+        let layered = crossed.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: grain,
+            kCIInputMaskImageKey: gain(pressure, k: 2.5, bias: -0.75),
+        ])
+        // 軽い所は紙の山が残るよう明るく、強い所は蝋が詰まって粒が消えていく
+        let light = gain(layered, k: 1, bias: 0.1)
+        let packed = CIImage(color: CIColor(red: 0.3, green: 0.3, blue: 0.3)).cropped(to: extent)
+        return packed.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: light,
+            kCIInputMaskImageKey: gain(pressure, k: 0.7, bias: 0),
         ])
     }
 

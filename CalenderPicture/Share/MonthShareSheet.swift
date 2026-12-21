@@ -3,8 +3,8 @@
 //  CalenderPicture
 //
 //  1か月ぶんのらくがきを、パステルの紙にばらばらに貼ったコラージュ1枚にして共有する。
-//  年月を大きく入れ、キャラクターは白いふちのシールに、紙ごとの絵は白いふちのカードにして紙いっぱいに敷き詰める。
-//  「おかわり」を押すたびに、今の並びはそのままで、同じ絵をもう一周ぶん、まだ空いている場所から貼り足す。
+//  年月を大きく入れ、キャラクターは白いふちのシールに、紙ごとの絵は白いふちのカードにして、
+//  シール帳のように大きさに強弱をつけながら、重ならずにすき間なく敷き詰める。
 //
 
 import SwiftUI
@@ -29,13 +29,13 @@ struct MonthShareSheet: View {
     var onClose: () -> Void
 
     @State private var images: [DayKey: UIImage]?
+    /// シールの形（読み込んだときに1回だけ作る）
+    @State private var shapes: [DayKey: CollageLayout.Shape] = [:]
+    /// シールの並べ方（シャッフルするたびに作り直す）
+    @State private var packing: CollageLayout.Packing?
     @State private var rendered: UIImage?
     /// 並べ方の乱数の種。「シャッフル」で変える
     @State private var seed = UInt64.random(in: .min ... .max)
-    /// 「おかわり」で貼り足した段の乱数の種（押した順）
-    @State private var extraSeeds: [UInt64] = []
-    /// おかわりできる回数（多すぎると書き出しが重くなる）
-    private static let maxExtras = 5
     @State private var toast: String?
 
     var body: some View {
@@ -65,15 +65,26 @@ struct MonthShareSheet: View {
         .task {
             let stickers = share.stickers
             let loaded = await Task.detached(priority: .userInitiated) {
-                stickers.compactMapValues { sticker in
-                    ImageDownsampler.downsample(sticker.data, maxPixelSize: MonthPoster.stickerPixelSize).map(UIImage.init(cgImage:))
+                stickers.compactMapValues { sticker -> (image: UIImage, shape: CollageLayout.Shape)? in
+                    guard let image = ImageDownsampler.downsample(sticker.data, maxPixelSize: MonthPoster.stickerPixelSize)
+                    else { return nil }
+                    return (UIImage(cgImage: image), sticker.isCutout ? .of(image) : .square)
                 }
             }.value
-            images = loaded
+            shapes = loaded.mapValues(\.shape)
+            images = loaded.mapValues(\.image)
         }
-        .task(id: RenderKey(loaded: images != nil, seed: seed, extraSeeds: extraSeeds)) {
-            guard let images else { return }
-            let renderer = ImageRenderer(content: poster(images)
+        // 並べ方は重いので、メインスレッドの外で作る
+        .task(id: RenderKey(loaded: images != nil, seed: seed)) {
+            guard images != nil else { return }
+            let shapes = shapes, seed = seed
+            let result = await Task.detached(priority: .userInitiated) { MonthPoster.packing(shapes: shapes, seed: seed) }.value
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(duration: 0.45, bounce: 0.3)) { packing = result }
+        }
+        .task(id: packing) {
+            guard let images, let packing else { return }
+            let renderer = ImageRenderer(content: poster(images, packing)
                 .frame(width: MonthPoster.renderSize.width, height: MonthPoster.renderSize.height))
             renderer.scale = 3
             rendered = renderer.uiImage
@@ -83,18 +94,16 @@ struct MonthShareSheet: View {
     private struct RenderKey: Equatable {
         let loaded: Bool
         let seed: UInt64
-        let extraSeeds: [UInt64]
     }
 
-    private func poster(_ images: [DayKey: UIImage]) -> MonthPoster {
-        MonthPoster(month: share.month, images: images, cutouts: Set(share.stickers.filter(\.value.isCutout).keys), seed: seed,
-                    extraSeeds: extraSeeds)
+    private func poster(_ images: [DayKey: UIImage], _ packing: CollageLayout.Packing) -> MonthPoster {
+        MonthPoster(month: share.month, images: images, cutouts: Set(share.stickers.filter(\.value.isCutout).keys), packing: packing)
     }
 
     private var preview: some View {
         Group {
-            if let images {
-                poster(images)
+            if let images, let packing {
+                poster(images, packing)
             } else {
                 Color(.secondarySystemFill).overlay { ProgressView() }
             }
@@ -113,29 +122,8 @@ struct MonthShareSheet: View {
                 .accessibilityLabel("閉じる")
                 .accessibilityIdentifier("month-share-close")
             Spacer()
-            Button {
-                withAnimation(.spring(duration: 0.4, bounce: 0.35)) { extraSeeds.append(.random(in: .min ... .max)) }
-            } label: {
-                Label(extraSeeds.isEmpty ? "おかわり" : "おかわり \(extraSeeds.count)", systemImage: "plus.square.on.square")
-                    .contentTransition(.numericText())
-            }
-            .font(.system(.subheadline, design: .rounded).weight(.semibold))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(DoodStyle.background, in: .capsule)
-            .buttonStyle(.plain)
-            .disabled(extraSeeds.count >= Self.maxExtras)
-            .opacity(extraSeeds.count >= Self.maxExtras ? 0.4 : 1)
-            .accessibilityLabel("同じ絵を上からもう一周貼る")
-            .accessibilityValue("\(extraSeeds.count)回")
-            .accessibilityIdentifier("month-share-more")
-            // シャッフルは、おかわりした回数はそのままで全部の並びを変える
             Button("シャッフル", systemImage: "shuffle") {
-                withAnimation(.spring(duration: 0.45, bounce: 0.3)) {
-                    seed = .random(in: .min ... .max)
-                    extraSeeds = extraSeeds.map { _ in .random(in: .min ... .max) }
-                }
+                seed = .random(in: .min ... .max)
             }
             .font(.system(.subheadline, design: .rounded).weight(.semibold))
             .foregroundStyle(.primary)
@@ -195,18 +183,28 @@ struct MonthPoster: View {
     /// 書き出すときの大きさ（pt）。3倍で書き出すので 1080×1350px（縦 4:5。X でも Instagram でも切れにくい）
     static let renderSize = CGSize(width: 360, height: 450)
     /// 1枚の絵の読み込み時の長辺（px）
-    static let stickerPixelSize: CGFloat = 500
+    nonisolated static let stickerPixelSize: CGFloat = 500
 
     let month: MonthGrid
     let images: [DayKey: UIImage]
     let cutouts: Set<DayKey>
-    let seed: UInt64
-    /// おかわりで上から貼り足す段の種（空なら1周だけ）
-    var extraSeeds: [UInt64] = []
+    /// シールの並べ方（`MonthPoster.packing(shapes:seed:)` で作る。日付の順に並ぶ）
+    let packing: CollageLayout.Packing
 
     private let ink = Color(red: 0.16, green: 0.17, blue: 0.24)
     /// 絵をかぶせない場所: 左上の年月の見出しと、右下の小さな文字
-    static let reserved = [CGRect(x: 0, y: 0, width: 170, height: 150), CGRect(x: 250, y: 425, width: 110, height: 25)]
+    nonisolated static let reserved = [CGRect(x: 0, y: 0, width: 170, height: 150), CGRect(x: 250, y: 425, width: 110, height: 25)]
+    /// シールを貼る紙の範囲
+    nonisolated static let paperBounds = CGRect(origin: .zero, size: CGSize(width: 360, height: 450)).insetBy(dx: 12, dy: 14)
+
+    /// 日付の順にシールを並べる。重いので、メインスレッドの外で呼ぶ
+    nonisolated static func packing(shapes: [DayKey: CollageLayout.Shape], seed: UInt64) -> CollageLayout.Packing {
+        let keys = shapes.keys.sorted()
+        return CollageLayout.pack(keys.map { shapes[$0]! }, in: paperBounds, avoiding: reserved, seed: seed)
+    }
+
+    /// その月の紙の色（1日ぶんのシェアでも同じ色を使う）
+    static func paper(forMonth month: Int) -> Color { papers[(month - 1 + 12) % 12] }
 
     /// 月ごとの紙の色（季節に合わせたパステル）
     private static let papers: [Color] = [
@@ -229,28 +227,26 @@ struct MonthPoster: View {
         Color(red: 0.24, green: 0.48, blue: 0.86), Color(red: 0.36, green: 0.72, blue: 0.42),
         Color(red: 0.95, green: 0.52, blue: 0.70),
     ]
-    private static let doodles = ["star.fill", "heart.fill", "sparkle", "circle.fill", "cloud.fill"]
+    /// すき間に詰める飾りシールの記号と色（CollageLayout.Filler の kind と color で選ぶ）
+    private static let fillerSymbols = ["heart.fill", "star.fill", "sparkle", "cloud.fill", "moon.fill", "suit.club.fill",
+                                        "drop.fill", "circle.fill"]
+    private static let fillerColors: [Color] = crayons + [
+        Color(red: 0.62, green: 0.48, blue: 0.90), Color(red: 0.40, green: 0.80, blue: 0.86), Color(red: 1.00, green: 0.62, blue: 0.45),
+    ]
 
     var body: some View {
         GeometryReader { geometry in
             // 書き出しの大きさを基準に、プレビューでも同じ見た目になるよう全体を比率で決める
             let u = geometry.size.width / Self.renderSize.width
-            let size = Self.renderSize
             let keys = images.keys.sorted()
-            let paper = CGRect(origin: .zero, size: size).insetBy(dx: 12, dy: 14)
-            // 段ごとに同じ絵を1枚ずつ貼る。おかわりの段は、それまでの段で埋まっていない場所から埋める
-            let layers = ([seed] + extraSeeds).enumerated().reduce(into: [[(id: String, key: DayKey, placement: CollageLayout.Placement)]]()) { result, layer in
-                let below = result.flatMap { $0.map(\.placement) }
-                let placements = CollageLayout.place(count: keys.count, in: paper, avoiding: Self.reserved, seed: layer.element, over: below)
-                result.append(zip(keys, placements).map { (id: "\(layer.offset)-\($0.string)", key: $0, placement: $1) })
-            }
+            let items = zip(keys, packing.placements).map { (key: $0, placement: $1) }
 
             ZStack(alignment: .topLeading) {
-                Self.papers[(month.month - 1) % 12]
+                Self.paper(forMonth: month.month)
 
-                decorations(in: size, unit: u)
+                fillers(unit: u)
 
-                ForEach(layers.flatMap { $0 }, id: \.id) { item in
+                ForEach(items, id: \.key) { item in
                     sticker(images[item.key]!, isCutout: cutouts.contains(item.key), size: item.placement.size * u)
                         .rotationEffect(.degrees(item.placement.rotation))
                         .position(x: item.placement.center.x * u, y: item.placement.center.y * u)
@@ -302,34 +298,38 @@ struct MonthPoster: View {
         .foregroundStyle(ink)
     }
 
-    /// 背景の小さな飾り。絵と同じ種から決めるので、シャッフルすると一緒に変わる
-    private func decorations(in size: CGSize, unit u: CGFloat) -> some View {
-        var random = SplitMix64(state: seed ^ 0xD00D)
-        let items = (0..<16).map { _ in
-            (symbol: Self.doodles.randomElement(using: &random)!, color: Self.crayons.randomElement(using: &random)!,
-             x: CGFloat.random(in: 0...size.width, using: &random), y: CGFloat.random(in: 0...size.height, using: &random),
-             size: CGFloat.random(in: 8...18, using: &random), rotation: Double.random(in: -30...30, using: &random))
-        }
-        return ForEach(items.indices, id: \.self) { index in
-            let item = items[index]
-            Image(systemName: item.symbol)
-                .font(.system(size: item.size * u))
-                .foregroundStyle(item.color.opacity(0.55))
-                .rotationEffect(.degrees(item.rotation))
-                .position(x: item.x * u, y: item.y * u)
+    /// すき間に詰める小さな飾りシール（白いふちどり）
+    private func fillers(unit u: CGFloat) -> some View {
+        ForEach(packing.fillers.indices, id: \.self) { index in
+            let filler = packing.fillers[index]
+            let symbol = Self.fillerSymbols[filler.kind % Self.fillerSymbols.count]
+            let color = Self.fillerColors[filler.color % Self.fillerColors.count]
+            Image(systemName: symbol)
+                .font(.system(size: filler.size * 0.78 * u, weight: .bold))
+                .foregroundStyle(color)
+                .padding(2 * u)
+                .background {
+                    Image(systemName: symbol)
+                        .font(.system(size: filler.size * 0.78 * u, weight: .black))
+                        .foregroundStyle(.white)
+                        .scaleEffect(1.25)
+                }
+                .shadow(color: .black.opacity(0.12), radius: 1.5 * u, y: 1 * u)
+                .rotationEffect(.degrees(filler.rotation))
+                .position(x: filler.center.x * u, y: filler.center.y * u)
         }
     }
 
     /// 1枚の絵。キャラクターは白いふちどりのシール、紙ごとの絵は白いふちのカードにする
     @ViewBuilder
     private func sticker(_ image: UIImage, isCutout: Bool, size: CGFloat) -> some View {
-        let outline = max(2, size * 0.035)
+        let outline = CollageLayout.outline(for: size)
         Group {
             if isCutout {
                 ZStack {
-                    // 白い形を8方向にずらして重ね、ふちどりにする
-                    ForEach(0..<8, id: \.self) { index in
-                        let angle = Double(index) / 8 * 2 * .pi
+                    // 白い形を16方向にずらして重ね、ふちどりにする（大きいシールでもふちがギザギザにならないように）
+                    ForEach(0..<16, id: \.self) { index in
+                        let angle = Double(index) / 16 * 2 * .pi
                         Image(uiImage: image)
                             .renderingMode(.template)
                             .resizable()

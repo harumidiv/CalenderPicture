@@ -16,6 +16,9 @@ nonisolated enum PaintStyle: String, CaseIterable, Identifiable {
     case pixelArt
     case woodblock
     case popArt
+    case watercolor
+    case oilSlick
+    case stainedGlass
 
     /// 選んだ塗り方を覚えておく UserDefaults のキー（UI テストでは起動引数 -paintStyle crayon などで指定する）
     static let storageKey = "paintStyle"
@@ -38,6 +41,9 @@ nonisolated enum PaintStyle: String, CaseIterable, Identifiable {
         case .pixelArt: "ドット絵"
         case .woodblock: "版画"
         case .popArt: "ポップアート"
+        case .watercolor: "水彩"
+        case .oilSlick: "オイルスリック"
+        case .stainedGlass: "ステンドグラス"
         }
     }
 
@@ -46,9 +52,12 @@ nonisolated enum PaintStyle: String, CaseIterable, Identifiable {
         case .crayon: "白い紙にらくがきしたような絵"
         case .cel: "3段の塗りと輪郭線のアニメの1コマ"
         case .paperCut: "色紙を重ねて影を落とした切り絵"
-        case .pixelArt: "大きな画素と少ない色のゲーム風"
+        case .pixelArt: "粒の立った大きなドットと黒い縁"
         case .woodblock: "決まったインクで刷った木版画"
-        case .popArt: "網点と太い輪郭のアメコミ風"
+        case .popArt: "原色のベタと網点のアメコミ風"
+        case .watercolor: "透明な絵の具がにじむ水彩画"
+        case .oilSlick: "油膜のようにうねる虹色"
+        case .stainedGlass: "鉛の枠で区切った色ガラス"
         }
     }
 
@@ -60,6 +69,9 @@ nonisolated enum PaintStyle: String, CaseIterable, Identifiable {
         case .pixelArt: "square.grid.3x3.fill"
         case .woodblock: "mountain.2.fill"
         case .popArt: "star.circle.fill"
+        case .watercolor: "paintbrush.pointed.fill"
+        case .oilSlick: "rainbow"
+        case .stainedGlass: "rhombus.fill"
         }
     }
 
@@ -71,6 +83,9 @@ nonisolated enum PaintStyle: String, CaseIterable, Identifiable {
         case .pixelArt: "paintPixelArt"
         case .woodblock: "paintWoodblock"
         case .popArt: "paintPopArt"
+        case .watercolor: "paintWatercolor"
+        case .oilSlick: "paintOilSlick"
+        case .stainedGlass: "paintStainedGlass"
         case .crayon: nil
         }
     }
@@ -89,7 +104,11 @@ nonisolated enum PaintStyle: String, CaseIterable, Identifiable {
 
     /// 写真をこの塗り方の絵に変換する。描けなかったとき（Metal が使えないなど）はクレヨンで描く
     func apply(to cgImage: CGImage) -> CrayonResult? {
-        let canvas = CrayonFilter.canvas(for: cgImage)
-        return paint(canvas) ?? CrayonFilter.apply(canvas: canvas)
+        apply(canvas: CrayonFilter.canvas(for: cgImage))
+    }
+
+    /// 下ごしらえ済みの写真をこの塗り方の絵に変換する。描けなかったときはクレヨンで描く
+    func apply(canvas: CrayonFilter.Canvas) -> CrayonResult? {
+        paint(canvas) ?? CrayonFilter.apply(canvas: canvas)
     }
 }

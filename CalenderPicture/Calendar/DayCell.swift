@@ -11,6 +11,8 @@ import UIKit
 
 struct DayCell: View {
     static let aspectRatio: CGFloat = 0.9
+    /// 貼り始めてから、シールが紙に着くまでの時間（秒）。ばね（response 0.42）が最初に目標へ届くころ
+    static let landingTime = 0.17
 
     let day: Int
     /// 貼る画像のデータ。削除済みのモデルを非同期処理から触らないよう、モデルではなく値で受け取る
@@ -47,11 +49,17 @@ struct DayCell: View {
                 isStuck = false
                 thumbnail = image
                 guard image != nil else { return }
+                let delay = hasStuckOnce ? 0.05 : stickerDelay
                 // 少し弾むばねで、上から落ちてきて着いた瞬間にペタッとつぶれて戻る
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.55).delay(hasStuckOnce ? 0.05 : stickerDelay)) {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.55).delay(delay)) {
                     isStuck = true
                 }
                 hasStuckOnce = true
+                // 着いた瞬間に小さく振動させる（画面から消えたら task ごと取り消されるので鳴らない）
+                StickerHaptics.shared.prepare()
+                try? await Task.sleep(for: .seconds(delay + Self.landingTime))
+                guard !Task.isCancelled else { return }
+                StickerHaptics.shared.stick()
             }
     }
 
