@@ -15,6 +15,8 @@ extension PaintStyle {
         switch self {
         case .oilSlick: 1
         case .stainedGlass: 2
+        case .popArt: 3
+        case .pixelArt: 4
         default: nil
         }
     }
