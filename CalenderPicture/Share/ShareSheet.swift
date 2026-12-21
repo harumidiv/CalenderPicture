@@ -2,8 +2,8 @@
 //  ShareSheet.swift
 //  CalenderPicture
 //
-//  シェアのプレビューシート。DOOD のように元写真を背景に敷き、その上にカードを重ねた画像を作って、
-//  写真に保存・コピーする。共有ボタンでは、変換したクレヨン画そのものを渡す。
+//  シェアのプレビューシート。その月のパステルの紙にカードを重ねた画像を作って、
+//  写真に保存・コピーする。共有ボタンでは、変換した絵そのものを渡す。
 //
 
 import SwiftUI
@@ -15,9 +15,7 @@ struct ShareSheet: View {
     var onClose: () -> Void
 
     @State private var images: (drawing: UIImage, original: UIImage)?
-    /// 背景に元写真を敷くか（オフなら無地）
-    @State private var showsPhoto = true
-    /// 保存・コピーする書き出し済みの画像（写真の上にカードを重ねたもの）
+    /// 保存・コピーする書き出し済みの画像（紙の上にカードを重ねたもの）
     @State private var rendered: UIImage?
     @State private var toast: String?
 
@@ -54,20 +52,19 @@ struct ShareSheet: View {
                 CardImageLoader.load(drawing: drawing, original: original)
             }.value
         }
-        .task(id: RenderKey(loaded: images != nil, showsPhoto: showsPhoto)) {
-            rendered = images.flatMap { render($0) }
+        .task(id: images != nil) {
+            rendered = images.flatMap { render($0.drawing) }
         }
     }
 
-    private struct RenderKey: Equatable {
-        let loaded: Bool
-        let showsPhoto: Bool
+    private func poster(_ drawing: UIImage) -> SharePoster {
+        SharePoster(drawing: drawing, month: item.key.month, footnote: footnote)
     }
 
     private var preview: some View {
         Group {
             if let images {
-                SharePoster(drawing: images.drawing, original: showsPhoto ? images.original : nil, footnote: footnote)
+                poster(images.drawing)
             } else {
                 Color(.secondarySystemFill).overlay { ProgressView() }
             }
@@ -80,14 +77,6 @@ struct ShareSheet: View {
                 .accessibilityLabel("閉じる")
                 .accessibilityIdentifier("share-close")
                 .padding(14)
-        }
-        .overlay(alignment: .topTrailing) {
-            Button { withAnimation(.easeInOut(duration: 0.2)) { showsPhoto.toggle() } } label: {
-                overlayIcon(showsPhoto ? "photo" : "photo.badge.minus")
-            }
-            .accessibilityLabel(showsPhoto ? "背景の写真をはずす" : "背景に写真を敷く")
-            .accessibilityIdentifier("share-background")
-            .padding(14)
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -135,10 +124,10 @@ struct ShareSheet: View {
         }
     }
 
-    private func render(_ images: (drawing: UIImage, original: UIImage)) -> UIImage? {
-        let poster = SharePoster(drawing: images.drawing, original: showsPhoto ? images.original : nil, footnote: footnote)
+    private func render(_ drawing: UIImage) -> UIImage? {
+        let content = poster(drawing)
             .frame(width: SharePoster.renderSize.width, height: SharePoster.renderSize.height)
-        let renderer = ImageRenderer(content: poster)
+        let renderer = ImageRenderer(content: content)
         renderer.scale = 3
         return renderer.uiImage
     }
@@ -157,29 +146,22 @@ struct ShareSheet: View {
     }
 }
 
-/// シェアする画像: 元写真（または無地）の上に、カードを中央に重ねる
+/// シェアする画像: その月のパステルの紙（月のシェアと同じ色）の上に、カードを中央に重ねる
 struct SharePoster: View {
     static let aspectRatio: CGFloat = 9 / 16
     /// 書き出すときの大きさ（pt）。3倍で書き出すので 1080×1920px
     static let renderSize = CGSize(width: 360, height: 640)
 
     let drawing: UIImage
-    let original: UIImage?
+    /// 何月の絵か（紙の色を決める）
+    let month: Int
     let footnote: String
 
     var body: some View {
         GeometryReader { geometry in
             let cardWidth = geometry.size.width * 0.62
             ZStack {
-                if let original {
-                    Image(uiImage: original)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                        .clipped()
-                } else {
-                    Color(red: 0.95, green: 0.95, blue: 0.96)
-                }
+                MonthPoster.paper(forMonth: month)
 
                 VStack(spacing: 6) {
                     Image(uiImage: drawing).resizable().scaledToFit()

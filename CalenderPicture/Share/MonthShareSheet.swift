@@ -3,8 +3,8 @@
 //  CalenderPicture
 //
 //  1か月ぶんのらくがきを、パステルの紙にばらばらに貼ったコラージュ1枚にして共有する。
-//  年月を大きく入れ、キャラクターは白いふちのシールに、紙ごとの絵は白いふちのカードにして紙いっぱいに敷き詰める。
-//  「おかわり」を押すたびに、今の並びはそのままで、同じ絵をもう一周ぶん、まだ空いている場所から貼り足す。
+//  年月を大きく入れ、キャラクターは白いふちのシールに、紙ごとの絵は白いふちのカードにして、重ならないように置く。
+//  少ない月はばらばらに傾けて置き、多い月は大きいマスと小さいマスを組み合わせてパズルのように敷き詰める。
 //
 
 import SwiftUI
@@ -32,10 +32,6 @@ struct MonthShareSheet: View {
     @State private var rendered: UIImage?
     /// 並べ方の乱数の種。「シャッフル」で変える
     @State private var seed = UInt64.random(in: .min ... .max)
-    /// 「おかわり」で貼り足した段の乱数の種（押した順）
-    @State private var extraSeeds: [UInt64] = []
-    /// おかわりできる回数（多すぎると書き出しが重くなる）
-    private static let maxExtras = 5
     @State private var toast: String?
 
     var body: some View {
@@ -71,7 +67,7 @@ struct MonthShareSheet: View {
             }.value
             images = loaded
         }
-        .task(id: RenderKey(loaded: images != nil, seed: seed, extraSeeds: extraSeeds)) {
+        .task(id: RenderKey(loaded: images != nil, seed: seed)) {
             guard let images else { return }
             let renderer = ImageRenderer(content: poster(images)
                 .frame(width: MonthPoster.renderSize.width, height: MonthPoster.renderSize.height))
@@ -83,12 +79,10 @@ struct MonthShareSheet: View {
     private struct RenderKey: Equatable {
         let loaded: Bool
         let seed: UInt64
-        let extraSeeds: [UInt64]
     }
 
     private func poster(_ images: [DayKey: UIImage]) -> MonthPoster {
-        MonthPoster(month: share.month, images: images, cutouts: Set(share.stickers.filter(\.value.isCutout).keys), seed: seed,
-                    extraSeeds: extraSeeds)
+        MonthPoster(month: share.month, images: images, cutouts: Set(share.stickers.filter(\.value.isCutout).keys), seed: seed)
     }
 
     private var preview: some View {
@@ -113,29 +107,8 @@ struct MonthShareSheet: View {
                 .accessibilityLabel("閉じる")
                 .accessibilityIdentifier("month-share-close")
             Spacer()
-            Button {
-                withAnimation(.spring(duration: 0.4, bounce: 0.35)) { extraSeeds.append(.random(in: .min ... .max)) }
-            } label: {
-                Label(extraSeeds.isEmpty ? "おかわり" : "おかわり \(extraSeeds.count)", systemImage: "plus.square.on.square")
-                    .contentTransition(.numericText())
-            }
-            .font(.system(.subheadline, design: .rounded).weight(.semibold))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(DoodStyle.background, in: .capsule)
-            .buttonStyle(.plain)
-            .disabled(extraSeeds.count >= Self.maxExtras)
-            .opacity(extraSeeds.count >= Self.maxExtras ? 0.4 : 1)
-            .accessibilityLabel("同じ絵を上からもう一周貼る")
-            .accessibilityValue("\(extraSeeds.count)回")
-            .accessibilityIdentifier("month-share-more")
-            // シャッフルは、おかわりした回数はそのままで全部の並びを変える
             Button("シャッフル", systemImage: "shuffle") {
-                withAnimation(.spring(duration: 0.45, bounce: 0.3)) {
-                    seed = .random(in: .min ... .max)
-                    extraSeeds = extraSeeds.map { _ in .random(in: .min ... .max) }
-                }
+                withAnimation(.spring(duration: 0.45, bounce: 0.3)) { seed = .random(in: .min ... .max) }
             }
             .font(.system(.subheadline, design: .rounded).weight(.semibold))
             .foregroundStyle(.primary)
@@ -201,12 +174,16 @@ struct MonthPoster: View {
     let images: [DayKey: UIImage]
     let cutouts: Set<DayKey>
     let seed: UInt64
-    /// おかわりで上から貼り足す段の種（空なら1周だけ）
-    var extraSeeds: [UInt64] = []
 
     private let ink = Color(red: 0.16, green: 0.17, blue: 0.24)
     /// 絵をかぶせない場所: 左上の年月の見出しと、右下の小さな文字
     static let reserved = [CGRect(x: 0, y: 0, width: 170, height: 150), CGRect(x: 250, y: 425, width: 110, height: 25)]
+
+    /// 重ねずにパズルのように敷き詰める枚数か（少ない月は、ばらばらに貼る）
+    static func tiles(count: Int) -> Bool { count >= CollageLayout.mosaicThreshold }
+
+    /// その月の紙の色（1日ぶんのシェアでも同じ色を使う）
+    static func paper(forMonth month: Int) -> Color { papers[(month - 1 + 12) % 12] }
 
     /// 月ごとの紙の色（季節に合わせたパステル）
     private static let papers: [Color] = [
@@ -238,19 +215,22 @@ struct MonthPoster: View {
             let size = Self.renderSize
             let keys = images.keys.sorted()
             let paper = CGRect(origin: .zero, size: size).insetBy(dx: 12, dy: 14)
-            // 段ごとに同じ絵を1枚ずつ貼る。おかわりの段は、それまでの段で埋まっていない場所から埋める
-            let layers = ([seed] + extraSeeds).enumerated().reduce(into: [[(id: String, key: DayKey, placement: CollageLayout.Placement)]]()) { result, layer in
-                let below = result.flatMap { $0.map(\.placement) }
-                let placements = CollageLayout.place(count: keys.count, in: paper, avoiding: Self.reserved, seed: layer.element, over: below)
-                result.append(zip(keys, placements).map { (id: "\(layer.offset)-\($0.string)", key: $0, placement: $1) })
-            }
+            let mosaic = Self.tiles(count: keys.count)
+                ? CollageLayout.mosaic(count: keys.count, in: paper, avoiding: Self.reserved, seed: seed) : nil
+            let placements = mosaic?.placements
+                ?? CollageLayout.place(count: keys.count, in: paper, avoiding: Self.reserved, seed: seed)
+            let items = zip(keys, placements).map { (key: $0, placement: $1) }
 
             ZStack(alignment: .topLeading) {
-                Self.papers[(month.month - 1) % 12]
+                Self.paper(forMonth: month.month)
 
-                decorations(in: size, unit: u)
+                if let mosaic {
+                    spareDoodles(mosaic.spares, unit: u)
+                } else {
+                    decorations(in: size, unit: u)
+                }
 
-                ForEach(layers.flatMap { $0 }, id: \.id) { item in
+                ForEach(items, id: \.key) { item in
                     sticker(images[item.key]!, isCutout: cutouts.contains(item.key), size: item.placement.size * u)
                         .rotationEffect(.degrees(item.placement.rotation))
                         .position(x: item.placement.center.x * u, y: item.placement.center.y * u)
@@ -317,6 +297,23 @@ struct MonthPoster: View {
                 .foregroundStyle(item.color.opacity(0.55))
                 .rotationEffect(.degrees(item.rotation))
                 .position(x: item.x * u, y: item.y * u)
+        }
+    }
+
+    /// 敷き詰めて余ったマスに置く、クレヨン色の大きめの飾り
+    private func spareDoodles(_ spares: [CGRect], unit u: CGFloat) -> some View {
+        var random = SplitMix64(state: seed ^ 0xD00D)
+        let items = spares.map { rect in
+            (rect: rect, symbol: Self.doodles.randomElement(using: &random)!, color: Self.crayons.randomElement(using: &random)!,
+             rotation: Double.random(in: -20...20, using: &random))
+        }
+        return ForEach(items.indices, id: \.self) { index in
+            let item = items[index]
+            Image(systemName: item.symbol)
+                .font(.system(size: min(item.rect.width, item.rect.height) * 0.4 * u))
+                .foregroundStyle(item.color.opacity(0.6))
+                .rotationEffect(.degrees(item.rotation))
+                .position(x: item.rect.midX * u, y: item.rect.midY * u)
         }
     }
 
