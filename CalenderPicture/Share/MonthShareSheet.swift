@@ -195,7 +195,7 @@ struct MonthPoster: View {
     /// 書き出すときの大きさ（pt）。3倍で書き出すので 1080×1350px（縦 4:5。X でも Instagram でも切れにくい）
     static let renderSize = CGSize(width: 360, height: 450)
     /// 1枚の絵の読み込み時の長辺（px）
-    static let stickerPixelSize: CGFloat = 500
+    nonisolated static let stickerPixelSize: CGFloat = 500
 
     let month: MonthGrid
     let images: [DayKey: UIImage]

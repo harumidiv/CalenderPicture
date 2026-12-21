@@ -28,7 +28,7 @@ nonisolated enum MetalPainter {
     private static let library = device?.makeDefaultLibrary()
 
     /// `function` の名前のカーネルで extent の大きさの絵を描く。出力は乗算済みアルファ。Metal が使えないなどで描けなかったら nil
-    static func run<Params>(_ function: String, inputs: [Input], params: Params, extent: CGRect) -> CIImage? {
+    static func run<Params: BitwiseCopyable>(_ function: String, inputs: [Input], params: Params, extent: CGRect) -> CIImage? {
         guard let device, let queue,
               let function = library?.makeFunction(name: function),
               let pipeline = try? device.makeComputePipelineState(function: function)
@@ -48,13 +48,17 @@ nonisolated enum MetalPainter {
               let encoder = commands.makeComputeCommandEncoder()
         else { return nil }
 
-        var params = params
+        // Metal 側の構造体は stride ぶんの大きさなので、末尾を 0 で埋めた stride ぶんのバイト列にして渡す
+        var paramBytes = [UInt8](repeating: 0, count: MemoryLayout<Params>.stride)
+        withUnsafeBytes(of: params) { source in
+            paramBytes.withUnsafeMutableBytes { $0.copyMemory(from: source) }
+        }
         encoder.setComputePipelineState(pipeline)
         for (index, texture) in textures.enumerated() {
             encoder.setTexture(texture, index: index)
         }
         encoder.setTexture(output, index: textures.count)
-        encoder.setBytes(&params, length: MemoryLayout<Params>.stride, index: 0)
+        encoder.setBytes(paramBytes, length: paramBytes.count, index: 0)
         let group = MTLSize(width: 16, height: 16, depth: 1)
         let groups = MTLSize(width: (width + 15) / 16, height: (height + 15) / 16, depth: 1)
         encoder.dispatchThreadgroups(groups, threadsPerThreadgroup: group)

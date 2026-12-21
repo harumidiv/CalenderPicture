@@ -74,8 +74,6 @@ static float sobel(texture2d<float> t, float2 uv, float r, float2 px, bool color
 constant float3 paperColor = float3(0.98, 0.975, 0.965);
 
 
-static float bayer2(float2 a) { a = floor(a); return fract(a.x / 2.0 + a.y * a.y * 0.75); }
-static float bayer4(float2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
 
 /// 斜めに走る光の筋（Kuttuke の RareEffect と同じ計算。こちらは静止画なので傾きは固定で渡す）
 static float sweep(float2 uv, float2 tilt, float sharpness) {
@@ -120,7 +118,7 @@ kernel void name(texture2d<float, access::sample> photo [[texture(0)]], \
     float2 res = params.size / params.scale; \
     float2 px = 1.0 / res; \
     float2 fp = uv * res; \
-    (void)fp; /* 使わないカーネルもあるので未使用の警告を抑える */
+    (void)fp; (void)px; /* 使わないカーネルもあるので未使用の警告を抑える */
 
 #define PAINT_END(color) output.write(float4(saturate(color), 1.0), gid);
 
