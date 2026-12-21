@@ -2,7 +2,7 @@
 //  ShaderPaint.metal
 //  CalenderPicture
 //
-//  アニメ調・切り絵・ドット絵・版画・ポップアート・リソグラフ・水彩の塗り方。どれも 1 ピクセルずつ独立に描く。
+//  アニメ調・切り絵・ドット絵・版画・ポップアート・水彩・オイルスリック・ステンドグラスの塗り方。どれも 1 ピクセルずつ独立に描く。
 //  入力はすべて同じ: 0 写真 / 1 少しぼかした写真 / 2 主役のマスク / 3 ぼかした主役のマスク、出力は 4 番。
 //
 //  線の太さや模様の細かさは、長辺 676px の絵を基準にした「基準ピクセル」で決めている（res = 基準ピクセルでの大きさ）。
@@ -76,6 +76,33 @@ constant float3 paperColor = float3(0.98, 0.975, 0.965);
 
 static float bayer2(float2 a) { a = floor(a); return fract(a.x / 2.0 + a.y * a.y * 0.75); }
 static float bayer4(float2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
+
+/// 斜めに走る光の筋（Kuttuke の RareEffect と同じ計算。こちらは静止画なので傾きは固定で渡す）
+static float sweep(float2 uv, float2 tilt, float sharpness) {
+    float s = (uv.x + uv.y) * 0.5 - (0.5 + tilt.x * 0.7 + tilt.y * 0.5);
+    return exp(-s * s * sharpness);
+}
+
+/// 絵に差しこむ光の向き（Kuttuke では端末の傾き）
+constant float2 fixedTilt = float2(-0.12, 0.05);
+
+/// ボロノイ。x: いちばん近い点までの距離、y: 2番目に近い点までの距離、zw: いちばん近い点（セルの中心）
+static float4 voronoi(float2 p) {
+    float2 n = floor(p), f = fract(p);
+    float d1 = 8, d2 = 8;
+    float2 center = 0;
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            float2 g = float2(i, j);
+            float2 o = float2(hash(n + g), hash(n + g + 19.7));
+            float2 r = g + o - f;
+            float d = dot(r, r);
+            if (d < d1) { d2 = d1; d1 = d; center = n + g + o; }
+            else if (d < d2) { d2 = d; }
+        }
+    }
+    return float4(sqrt(d1), sqrt(d2), center);
+}
 
 // どのカーネルにも共通の引数と前置き
 #define PAINT_KERNEL(name) \
@@ -181,43 +208,28 @@ PAINT_KERNEL(paintPaperCut) {
 
 // MARK: - ドット絵
 
-/// 大きな画素に縮めて減色する。ディザは色の段の境目にだけ薄くかけ、平らな面はまとまった色の塊のままにする。
-/// 主役にはドットのフチ取りをつける
+/// マス目に区切って色数を 5 段に減らし、主役の外側にドット 1 つぶんの黒い縁をつける（Kuttuke の RareEffect と同じ描き方）。
+/// ドットの左上を明るく、右下を暗くして粒を立たせる
 PAINT_KERNEL(paintPixelArt) {
     PAINT_BEGIN
-    // 1 ドットの大きさ（基準の長辺 676 px に対して）。大きいほど粗い
-    const float cell = 10;
+    // 長辺を 50 ドットに分ける
+    const float cell = max(res.x, res.y) / 50;
     float2 p = floor(fp / cell);
     float2 center = (p + 0.5) * cell * px;
-    // ドットの中の 3×3 点から平均にいちばん近い色を使う（ぼかした写真から取り、隣のドットと色をそろえやすくする）
-    // （平均そのものだと、色の境目のドットが花びらと空の間の紫のような、写真にない色になる）
-    float3 samples[9];
-    float3 sum = 0;
-    for (int i = 0; i < 9; i++) {
-        samples[i] = rgb(soft, center + float2(i % 3 - 1, i / 3 - 1) * cell * 0.3 * px);
-        sum += samples[i];
-    }
-    float3 c = samples[0];
-    for (int i = 1; i < 9; i++) {
-        if (distance_squared(samples[i], sum / 9) < distance_squared(c, sum / 9)) c = samples[i];
-    }
-    c = saturated(c, 1.3);
-    // 4 段に減色する。段の境目のすぐ近くだけディザで混ぜる
-    float3 scaled = c * 4;
-    float3 nearEdge = 1 - smoothstep(0.03, 0.08, abs(fract(scaled) - 0.5));
-    c = saturate(floor(scaled + 0.5 + (bayer4(p) - 0.5) * 0.5 * nearEdge) / 4);
-
     float2 spacing = cell * px;
     bool inside = gray(mask, center) > 0.5;
-    int neighbors = 0;
+    bool neighbor = false;
     const float2 sides[4] = { float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1) };
-    for (int i = 0; i < 4; i++) neighbors += gray(mask, center + sides[i] * spacing) > 0.5 ? 1 : 0;
+    for (int i = 0; i < 4; i++) neighbor = neighbor || gray(mask, center + sides[i] * spacing) > 0.5;
+
     float3 color = paperColor;
     if (inside) {
-        // 画素の境目をうっすら見せる
+        float3 c = floor(saturated(rgb(soft, center), 1.2) * 5 + 0.5) / 5;
         float2 f = fract(fp / cell);
-        color = c * (0.95 + 0.05 * step(0.12, min(f.x, f.y)));
-        if (neighbors < 4) color = float3(0.12, 0.1, 0.18);
+        c *= (f.x < 0.12 || f.y < 0.12) ? 1.08 : ((f.x > 0.88 || f.y > 0.88) ? 0.88 : 1.0);
+        color = c;
+    } else if (neighbor) {
+        color = float3(0.1, 0.1, 0.12);
     }
     PAINT_END(color)
 }
@@ -332,39 +344,6 @@ PAINT_KERNEL(paintPopArt) {
     PAINT_END(color)
 }
 
-// MARK: - リソグラフ
-
-constant float3 risoPink = float3(1.0, 0.45, 0.62);   // 蛍光ピンク
-constant float3 risoBlue = float3(0.0, 0.47, 0.75);   // 青
-
-/// 2 色のインクを重ね刷りしたリソグラフ。青の版は輪郭と暗い所、ピンクの版は暖かい色と明るい面を受け持ち、
-/// 重なった所に 3 色目（紫）ができる。インクは粒状の網で刷り、青の版は少しずれる。紙の白も形として残す
-PAINT_KERNEL(paintRiso) {
-    PAINT_BEGIN
-    // 青の版は紙送りでずれたように、版ごと少しずらす
-    float2 shift = float2(2.2, -1.4) * px;
-    float3 cBlue = rgb(soft, uv + shift);
-    float3 cPink = rgb(soft, uv);
-    float lBlue = lum(cBlue);
-    float blueDensity = smoothstep(0.62, 0.12, lBlue);
-    blueDensity = max(blueDensity, smoothstep(0.25, 0.45, sobel(soft, uv + shift, 1.5, px, true)));
-    float warm = saturate((cPink.r - cPink.b) * 2.2 + 0.25);
-    // ピンクは明るい面の広い範囲に乗せ、暗い所では青と重なって紫になる
-    float pinkDensity = (0.35 + 0.65 * warm) * smoothstep(0.95, 0.5, lum(cPink));
-
-    // 粒状の網: 細かいノイズをしきい値にして、濃さのぶんだけインクの粒を置く
-    float pinkInk = step(hash(floor(fp * 0.9) + 17), saturate(pinkDensity));
-    float blueInk = step(hash(floor((fp + shift / px) * 0.9) + 3), saturate(blueDensity));
-    pinkInk *= smoothstep(0.4, 0.6, gray(mask, uv));
-    blueInk *= smoothstep(0.4, 0.6, gray(mask, uv + shift));
-
-    // 透明なインクの重ね刷り（掛け合わせ）
-    float3 color = paperColor;
-    color *= mix(float3(1), risoPink, pinkInk * 0.9);
-    color *= mix(float3(1), risoBlue, blueInk * 0.85);
-    PAINT_END(color)
-}
-
 // MARK: - 水彩
 
 /// 透明な絵の具を重ねた水彩。薄い 1 回目の塗りを全体に、暗い所にだけ 2 回目を重ね、いちばん明るい所は紙を残す。
@@ -398,5 +377,50 @@ PAINT_KERNEL(paintWatercolor) {
     // 主役の縁も、にじんだように揺らぐ
     float m = smoothstep(0.42, 0.58, gray(softMask, uv + wander * 1.5));
     float3 color = mix(paperColor, paint, m);
+    PAINT_END(color)
+}
+
+// MARK: - オイルスリック
+
+/// 水たまりに浮いた油膜のような、うねる虹色（Kuttuke の RareEffect と同じ計算）。
+/// ノイズでノイズをゆがめて渦を巻いた油膜の厚みにし、厚みで干渉色を決める
+PAINT_KERNEL(paintOilSlick) {
+    PAINT_BEGIN
+    float3 c = rgb(photo, uv);
+    float l = lum(c);
+    // 縦横比で模様が伸びないよう、長辺を 1 にした座標で模様を作る
+    float2 a = fp / max(res.x, res.y);
+    float2 p = a * 2.5;
+    float2 w = float2(fbm(p), fbm(p + 5.2));
+    float thickness = fbm(p + w * 2) * 2 + dot(a - 0.5, fixedTilt) * 2 + l * 0.6;
+    float3 film = 0.5 + 0.5 * cos(6.28318 * (thickness * 1.6 + float3(0, 0.33, 0.67)));
+    float3 slick = mix(c, c * 0.35 + film * 0.8, 0.56) + sweep(uv, fixedTilt, 40) * 0.25;
+
+    float m = smoothstep(0.4, 0.6, gray(mask, uv));
+    float3 color = mix(paperColor, saturate(slick), m);
+    PAINT_END(color)
+}
+
+// MARK: - ステンドグラス
+
+/// ボロノイで区切ったステンドグラス（Kuttuke の RareEffect と同じ描き方）。
+/// セルの中心の色でガラスを塗り、鉛の枠で区切る。主役の縁にも鉛の枠をつける
+PAINT_KERNEL(paintStainedGlass) {
+    PAINT_BEGIN
+    // 長辺を 1 にした座標で、長辺に 13 枚ほどのガラスを並べる
+    float longSide = max(res.x, res.y);
+    float scale = 13.4;
+    float4 v = voronoi(fp / longSide * scale);
+    float2 cellUV = v.zw / scale * longSide * px;
+    float3 glass = gray(mask, cellUV) > 0.1 ? rgb(soft, cellUV) : rgb(soft, uv);
+    glass = saturated(glass, 1.5) * 1.1;
+    glass *= 0.75 + 0.5 * noise(uv * 6 + fixedTilt * 3) + sweep(uv, fixedTilt, 25) * 0.5;
+    float outline = smoothstep(0.12, 0.35, sobel(mask, uv, 2.5, px, false));
+    float lead = max(1 - smoothstep(0.03, 0.07, v.y - v.x), outline);
+    float3 stained = saturate(mix(glass, float3(0.12, 0.11, 0.1), lead));
+
+    // 主役の外は紙。縁の鉛の枠だけは主役の外側にも少しはみ出す
+    float m = smoothstep(0.4, 0.6, gray(mask, uv));
+    float3 color = mix(paperColor, stained, max(m, outline));
     PAINT_END(color)
 }
