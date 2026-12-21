@@ -1,0 +1,10 @@
+# Xcode の個人設定（開いていたファイル、ブレークポイント、スキームの表示順など）
+xcuserdata/
+*.xcuserstate
+
+# ビルドの成果物
+build/
+DerivedData/
+
+# macOS
+.DS_Store
