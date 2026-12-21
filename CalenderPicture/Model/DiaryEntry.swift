@@ -21,6 +21,8 @@ final class DiaryEntry {
     /// 元写真を被写体の形に切り抜いた画像（PNG）。3D 表示の「写真」用。被写体を切り抜けなかったとき・古い登録では nil
     @Attribute(.externalStorage) var cutoutData: Data?
     var updatedAt: Date
+    /// 描いた塗り方（`PaintStyle.rawValue`）。傾けたときの光り方を決める。古い登録では nil
+    var paintStyle: String?
 
     init(key: DayKey, images: EncodedEntryImages) {
         dayKey = key.string
@@ -28,8 +30,12 @@ final class DiaryEntry {
         originalData = images.original
         characterData = images.character
         cutoutData = images.cutout
+        paintStyle = images.style?.rawValue
         updatedAt = .now
     }
+
+    /// 描いた塗り方。古い登録や、もう無い塗り方なら nil
+    var style: PaintStyle? { paintStyle.flatMap(PaintStyle.init(rawValue:)) }
 
     var key: DayKey {
         // 保存時に DayKey.string から作った値なので必ず解釈できる。万一壊れていても落とさず、数字だけ読む
@@ -45,11 +51,14 @@ nonisolated struct EncodedEntryImages: Sendable {
     let original: Data
     let character: Data?
     let cutout: Data?
+    /// 描いた塗り方
+    let style: PaintStyle?
 
-    init(drawing: Data, original: Data, character: Data?, cutout: Data? = nil) {
+    init(drawing: Data, original: Data, character: Data?, cutout: Data? = nil, style: PaintStyle? = nil) {
         self.drawing = drawing
         self.original = original
         self.character = character
         self.cutout = cutout
+        self.style = style
     }
 }

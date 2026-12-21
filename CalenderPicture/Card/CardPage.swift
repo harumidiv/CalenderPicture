@@ -29,7 +29,7 @@ struct CardPage: View {
             } else if let images {
                 // 山の下に重なっているカードは読み上げない
                 FlipCard(front: Image(uiImage: images.drawing), back: Image(uiImage: images.original),
-                         isFlipped: $isFlipped, isAccessible: isCurrent, footnote: footnote)
+                         isFlipped: $isFlipped, isAccessible: isCurrent, footnote: footnote, sheen: photo?.style)
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

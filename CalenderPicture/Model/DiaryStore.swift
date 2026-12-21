@@ -26,6 +26,7 @@ struct DiaryStore {
             existing.originalData = images.original
             existing.characterData = images.character
             existing.cutoutData = images.cutout
+            existing.paintStyle = images.style?.rawValue
             existing.updatedAt = .now
         } else {
             context.insert(DiaryEntry(key: key, images: images))

@@ -52,7 +52,7 @@ nonisolated enum EntryImageProcessor {
 
     /// 下ごしらえ済みの写真を塗り方の絵に変換する。失敗したら nil。
     static func process(_ photo: PreparedPhoto, style: PaintStyle) -> EncodedEntryImages? {
-        style.apply(canvas: photo.canvas).flatMap { encode(original: photo.original, crayon: $0) }
+        style.apply(canvas: photo.canvas).flatMap { encode(original: photo.original, crayon: $0, style: style) }
     }
 
     private static func prepare(original: CGImage) -> PreparedPhoto? {
@@ -64,7 +64,7 @@ nonisolated enum EntryImageProcessor {
         prepare(original: original).flatMap { process($0, style: style) }
     }
 
-    static func encode(original: CGImage, crayon: CrayonResult) -> EncodedEntryImages? {
+    static func encode(original: CGImage, crayon: CrayonResult, style: PaintStyle? = nil) -> EncodedEntryImages? {
         guard let drawing = UIImage(cgImage: crayon.drawing).jpegData(compressionQuality: jpegQuality),
               let originalData = UIImage(cgImage: original).jpegData(compressionQuality: jpegQuality)
         else { return nil }
@@ -74,6 +74,6 @@ nonisolated enum EntryImageProcessor {
                 .flatMap { UIImage(cgImage: $0).pngData() }
         }
         return EncodedEntryImages(drawing: drawing, original: originalData,
-                                  character: png(crayon.character), cutout: png(crayon.photoCutout))
+                                  character: png(crayon.character), cutout: png(crayon.photoCutout), style: style)
     }
 }

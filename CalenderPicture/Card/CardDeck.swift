@@ -21,6 +21,8 @@ struct CardDeck: View {
         let drawing: Data
         let original: Data
         let version: Date
+        /// 描いた塗り方（傾けたときの光り方を決める）。古い登録では nil
+        var style: PaintStyle?
     }
 
     let items: [Item]

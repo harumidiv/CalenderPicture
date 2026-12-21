@@ -47,6 +47,16 @@ struct DiaryStoreTests {
         #expect(store.allKeys().isEmpty)
     }
 
+    /// 描いた塗り方を覚え、描き直したら塗り方も上書きする（傾けたときの光り方に使う）
+    @Test func savesPaintStyle() throws {
+        try store.save(EncodedEntryImages(drawing: Data([1]), original: Data([2]), character: nil, style: .oilSlick), for: day)
+        #expect(store.entry(for: day)?.style == .oilSlick)
+        try store.save(EncodedEntryImages(drawing: Data([1]), original: Data([2]), character: nil, style: .stainedGlass), for: day)
+        #expect(store.entry(for: day)?.style == .stainedGlass)
+        try store.save(images, for: day)
+        #expect(store.entry(for: day)?.style == nil)
+    }
+
     @Test func entryExposesItsKey() throws {
         try store.save(images, for: day)
         #expect(store.entry(for: day)?.key == day)

@@ -28,7 +28,7 @@ struct ContentView: View {
     /// 山に積むカード（日付の昇順）。未登録の日も混ぜるときは、一番古い登録（少なくとも今月の1日）から今日までの毎日
     private var items: [CardDeck.Item] {
         let photos = Dictionary(
-            entries.map { ($0.key, CardDeck.Photo(drawing: $0.drawingData, original: $0.originalData, version: $0.updatedAt)) },
+            entries.map { ($0.key, CardDeck.Photo(drawing: $0.drawingData, original: $0.originalData, version: $0.updatedAt, style: $0.style)) },
             uniquingKeysWith: { first, _ in first }
         )
         guard showsEmptyDays else {

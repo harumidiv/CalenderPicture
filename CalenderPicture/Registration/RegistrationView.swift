@@ -76,7 +76,7 @@ struct RegistrationView: View {
             // 登録後のカードと同じ形で出し、タップで裏返して元の写真と見比べる（絵と写真で大きさが変わらない）
             VStack(spacing: 12) {
                 FlipCard(front: Image(uiImage: drawing), back: Image(uiImage: original),
-                         isFlipped: $showsOriginal, footnote: footnote, identifier: "registration-card")
+                         isFlipped: $showsOriginal, footnote: footnote, identifier: "registration-card", sheen: style)
                     .aspectRatio(CardDeck.cardAspectRatio, contentMode: .fit)
                 Text(showsOriginal ? "元の写真（タップで\(style.title)の絵）" : "タップで元の写真と見比べ")
                     .font(.caption)
