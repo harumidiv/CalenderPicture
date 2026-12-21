@@ -2,7 +2,7 @@
 //  ShaderPaint.metal
 //  CalenderPicture
 //
-//  アニメ調・切り絵・ドット絵・版画・ポップアートの塗り方。どれも 1 ピクセルずつ独立に描く。
+//  アニメ調・切り絵・ドット絵・版画・ポップアート・リソグラフ・水彩の塗り方。どれも 1 ピクセルずつ独立に描く。
 //  入力はすべて同じ: 0 写真 / 1 少しぼかした写真 / 2 主役のマスク / 3 ぼかした主役のマスク、出力は 4 番。
 //
 //  線の太さや模様の細かさは、長辺 676px の絵を基準にした「基準ピクセル」で決めている（res = 基準ピクセルでの大きさ）。
@@ -99,33 +99,63 @@ kernel void name(texture2d<float, access::sample> photo [[texture(0)]], \
 
 // MARK: - アニメ調
 
-/// 明るさを 3 段に分けて塗り、輪郭線を引く
+/// 色は少しぼかした写真、明暗は大きくぼかした写真から決め、影をつながった少数の硬い塊にする。
+/// 内側の線は強い境目だけにして、主役の外側の線を太くする
 PAINT_KERNEL(paintCel) {
     PAINT_BEGIN
     float3 c = rgb(soft, uv);
-    float l = lum(c);
-    float3 chroma = c / max(l, 0.001);
-    float level = mix(0.3, 0.62, smoothstep(0.28, 0.32, l));
-    level = mix(level, 0.9, smoothstep(0.62, 0.66, l));
-    float3 color = saturated(saturate(chroma * level), 1.3);
+    float l = lum(blur(soft, uv, 3, px));
+    float3 chroma = c / max(lum(c), 0.05);
+    // 影・地の色・ハイライトの 3 段。ハイライトはいちばん明るい所だけ
+    float level = mix(0.4, 0.68, smoothstep(0.33, 0.36, l));
+    level = mix(level, 0.92, smoothstep(0.76, 0.79, l));
+    float3 color = saturated(saturate(chroma * level), 1.35);
+    // 影は少し青みに寄せる
+    color *= mix(float3(0.88, 0.9, 1.06), float3(1), smoothstep(0.33, 0.36, l));
 
     float m = smoothstep(0.4, 0.6, gray(mask, uv));
-    float edge = smoothstep(0.22, 0.42, sobel(soft, uv, 1.2, px, true)) * m;
-    float outline = smoothstep(0.15, 0.4, sobel(mask, uv, 2, px, false));
+    float edge = smoothstep(0.3, 0.5, sobel(soft, uv, 2, px, true)) * m;
+    float outline = smoothstep(0.15, 0.4, sobel(mask, uv, 3, px, false));
     color = mix(paperColor, color, m);
-    color = mix(color, float3(0.14, 0.11, 0.16), max(edge, outline));
+    color = mix(color, float3(0.14, 0.11, 0.16), max(edge * 0.85, outline));
     PAINT_END(color)
 }
 
 // MARK: - 切り絵
 
+/// 色紙の色。写真の色にいちばん近い紙を選ぶ（灰色に濁らないよう、はっきりした色だけ）
+constant float3 craftPapers[12] = {
+    float3(0.86, 0.33, 0.24),  // 朱
+    float3(0.95, 0.56, 0.25),  // 橙
+    float3(0.92, 0.75, 0.3),   // 山吹
+    float3(0.45, 0.63, 0.34),  // 若草
+    float3(0.18, 0.4, 0.33),   // 深緑
+    float3(0.52, 0.74, 0.86),  // 空色
+    float3(0.18, 0.27, 0.46),  // 紺
+    float3(0.94, 0.64, 0.67),  // 桃
+    float3(0.66, 0.58, 0.8),   // 藤
+    float3(0.64, 0.47, 0.32),  // 茶
+    float3(0.97, 0.92, 0.79),  // 生成り
+    float3(0.25, 0.23, 0.27),  // 消炭
+};
+
+static float3 nearestPaper(float3 c) {
+    float3 best = craftPapers[0];
+    float bestDistance = INFINITY;
+    for (int i = 0; i < 12; i++) {
+        float3 d = c - craftPapers[i];
+        if (dot(d, d) < bestDistance) { bestDistance = dot(d, d); best = craftPapers[i]; }
+    }
+    return best;
+}
+
 /// 何枚目の色紙か（0 = 台紙、1〜3 = 主役を明るさで分けた層）
 static float paperLayer(texture2d<float> soft, texture2d<float> softMask, float2 q, float2 px) {
     if (gray(softMask, q) < 0.5) return 0;
-    return 1 + floor(clamp(lum(blur(soft, q, 4, px)), 0.0, 0.999) * 3);
+    return 1 + floor(clamp(lum(blur(soft, q, 5, px)), 0.0, 0.999) * 3);
 }
 
-/// 明るさで色紙を 3 層に切り分けて重ね、上の層が下の層（と下の紙）に影を落とす
+/// 明るさで切り分けた 3 層を、それぞれ写真の色に近い色紙で切って重ね、上の層が下の層に影を落とす
 PAINT_KERNEL(paintPaperCut) {
     PAINT_BEGIN
     // 紙をはさみで切ったような、少しガタつく切り口
@@ -138,39 +168,44 @@ PAINT_KERNEL(paintPaperCut) {
     if (layer < 0.5) {
         color = paperColor;
     } else {
-        color = saturated(floor(blur(soft, q, 5, px) * 3 + 0.5) / 3, 1.2);
-        color = mix(color, float3(1), 0.1) * (0.78 + 0.1 * layer);
+        // 大きくぼかした色で紙を選ぶので、細かな色の違いで紙が細切れにならない
+        color = nearestPaper(saturated(blur(soft, q, 8, px), 1.5));
+        // 上の層ほど少し明るい紙
+        color *= 0.9 + 0.05 * layer;
         // 色紙の繊維
         color *= 0.95 + 0.05 * fbm(fp / 3);
     }
-    if (above > layer) color *= layer < 0.5 ? 0.8 : 0.62;
+    if (above > layer) color *= layer < 0.5 ? 0.8 : 0.66;
     PAINT_END(color)
 }
 
 // MARK: - ドット絵
 
-/// 大きな画素に縮め、ディザで減色する。主役にはドットのフチ取りをつける
+/// 大きな画素に縮めて減色する。ディザは色の段の境目にだけ薄くかけ、平らな面はまとまった色の塊のままにする。
+/// 主役にはドットのフチ取りをつける
 PAINT_KERNEL(paintPixelArt) {
     PAINT_BEGIN
     // 1 ドットの大きさ（基準の長辺 676 px に対して）。大きいほど粗い
     const float cell = 10;
     float2 p = floor(fp / cell);
     float2 center = (p + 0.5) * cell * px;
-    // ドットが大きいと 1 点だけでは色がばらつくので、ドットの中の 3×3 点から平均にいちばん近い色を使う
+    // ドットの中の 3×3 点から平均にいちばん近い色を使う（ぼかした写真から取り、隣のドットと色をそろえやすくする）
     // （平均そのものだと、色の境目のドットが花びらと空の間の紫のような、写真にない色になる）
     float3 samples[9];
     float3 sum = 0;
     for (int i = 0; i < 9; i++) {
-        samples[i] = rgb(photo, center + float2(i % 3 - 1, i / 3 - 1) * cell * 0.3 * px);
+        samples[i] = rgb(soft, center + float2(i % 3 - 1, i / 3 - 1) * cell * 0.3 * px);
         sum += samples[i];
     }
     float3 c = samples[0];
     for (int i = 1; i < 9; i++) {
         if (distance_squared(samples[i], sum / 9) < distance_squared(c, sum / 9)) c = samples[i];
     }
-    c = saturated(c, 1.25);
-    // 4 段に減色し、段の境目だけ少しディザで混ぜる（強くかけると平らな面まで市松模様になる）
-    c = saturate(floor(c * 4 + 0.5 + (bayer4(p) - 0.5) * 0.7) / 4);
+    c = saturated(c, 1.3);
+    // 4 段に減色する。段の境目のすぐ近くだけディザで混ぜる
+    float3 scaled = c * 4;
+    float3 nearEdge = 1 - smoothstep(0.03, 0.08, abs(fract(scaled) - 0.5));
+    c = saturate(floor(scaled + 0.5 + (bayer4(p) - 0.5) * 0.5 * nearEdge) / 4);
 
     float2 spacing = cell * px;
     bool inside = gray(mask, center) > 0.5;
@@ -181,7 +216,7 @@ PAINT_KERNEL(paintPixelArt) {
     if (inside) {
         // 画素の境目をうっすら見せる
         float2 f = fract(fp / cell);
-        color = c * (0.94 + 0.06 * step(0.12, min(f.x, f.y)));
+        color = c * (0.95 + 0.05 * step(0.12, min(f.x, f.y)));
         if (neighbors < 4) color = float3(0.12, 0.1, 0.18);
     }
     PAINT_END(color)
@@ -200,7 +235,8 @@ constant float3 woodblockInks[8] = {
     float3(0.55, 0.72, 0.82),  // 水色
 };
 
-/// 主役を決まった色のインクだけで刷り、輪郭・木目を入れる
+/// 主役を決まった色のインクだけで刷る。濃いインクの面には、明るさの等高線に沿った彫り跡（紙の色の溝）を入れ、
+/// 形に沿って曲がる彫りで明暗を表す。真っ暗な所は彫らずに墨の塊として残す
 PAINT_KERNEL(paintWoodblock) {
     PAINT_BEGIN
     float3 c = saturated(rgb(soft, uv), 1.3);
@@ -211,8 +247,18 @@ PAINT_KERNEL(paintWoodblock) {
         if (dot(d, d) < best) { best = dot(d, d); ink = woodblockInks[i]; }
     }
     float m = smoothstep(0.4, 0.6, gray(mask, uv));
+
+    // 彫り: 明るさの等高線に沿った溝。明るい所ほど太く、彫り始めと終わりは木目のノイズで揺らす
+    float l = lum(blur(soft, uv, 2, px));
+    float band = fract(l * 11 + (fbm(fp / 25) - 0.5) * 0.6);
+    // 彫るのは藍・墨などの濃いインクの面だけ（明るいインクの面は平らなまま残す）
+    float width = smoothstep(0.12, 0.55, l) * 0.4 * step(lum(ink), 0.4);
+    float cut = 1 - smoothstep(width - 0.06, width + 0.06, abs(band - 0.5) * 2);
+    cut *= step(0.05, width);
+
     float grain = noise(float2(uv.x * 14, uv.y * 260) + noise(uv * 8) * 3);
     ink *= (0.93 + 0.07 * grain) * (0.96 + 0.04 * fbm(fp / 4));
+    ink = mix(ink, paperColor, cut * 0.9);
     float3 color = mix(paperColor, ink, m);
     float edge = smoothstep(0.2, 0.4, sobel(soft, uv, 1.6, px, true)) * m;
     float outline = smoothstep(0.12, 0.35, sobel(mask, uv, 2.5, px, false));
@@ -222,27 +268,135 @@ PAINT_KERNEL(paintWoodblock) {
 
 // MARK: - ポップアート
 
-/// 角度 angle の網点で、量 amount のインクが乗っているか（0〜1）
-static float halftoneDot(float2 fp, float angle, float amount) {
+/// 角度 angle・間隔 pitch の網点で、量 amount のインクが乗っているか（0〜1）。
+/// 半分を超えると点がつながり、白い穴が小さくなっていく
+static float halftoneDot(float2 fp, float angle, float amount, float pitch) {
     float2x2 rotation = float2x2(float2(cos(angle), -sin(angle)), float2(sin(angle), cos(angle)));
-    float2 f = fract(rotation * fp / 7) - 0.5;
-    float radius = sqrt(saturate(amount)) * 0.62;
-    return 1 - smoothstep(radius - 0.08, radius + 0.08, length(f));
+    float2 f = fract(rotation * fp / pitch) - 0.5;
+    float radius = sqrt(saturate(amount)) * 0.72;
+    return 1 - smoothstep(radius - 0.06, radius + 0.06, length(f));
 }
 
-/// CMY の網点で刷ったアメコミ風。主役には太い輪郭
+constant float3 popInks[5] = {
+    float3(0.9, 0.12, 0.16),   // 赤
+    float3(1.0, 0.84, 0.1),    // 黄
+    float3(0.12, 0.6, 0.38),   // 緑
+    float3(0.1, 0.36, 0.8),    // 青
+    float3(0.95, 0.45, 0.6),   // 桃
+};
+/// popInks の色相（0〜1）
+constant float popInkHues[5] = { 0.0, 0.14, 0.4, 0.6, 0.94 };
+
+/// 色相（0〜1）
+static float hueOf(float3 c) {
+    float maxC = max(c.r, max(c.g, c.b)), minC = min(c.r, min(c.g, c.b));
+    float d = max(maxC - minC, 1e-4);
+    float h = maxC == c.r ? (c.g - c.b) / d : (maxC == c.g ? 2 + (c.b - c.r) / d : 4 + (c.r - c.g) / d);
+    return fract(h / 6);
+}
+
+/// アメコミ風。鮮やかな所は原色のベタ、くすんだ所は 1 色の網点（明るいほど小さい点）、暗い所は黒。太い輪郭
 PAINT_KERNEL(paintPopArt) {
     PAINT_BEGIN
-    float3 ink = 1 - saturated(rgb(soft, uv), 1.3);
-    float3 color = 1;
-    color *= mix(float3(1), float3(0, 0.68, 0.94), halftoneDot(fp, 0.26, ink.r));
-    color *= mix(float3(1), float3(0.93, 0, 0.55), halftoneDot(fp, 1.31, ink.g));
-    color *= mix(float3(1), float3(1, 0.92, 0), halftoneDot(fp, 0, ink.b));
+    float3 c = rgb(soft, uv);
+    float l = lum(c);
+    float sat = (max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b))) / max(max(c.r, max(c.g, c.b)), 0.01);
+    // 色相がいちばん近いインク
+    float hue = hueOf(c);
+    float3 ink = popInks[0];
+    float best = INFINITY;
+    for (int i = 0; i < 5; i++) {
+        float d = abs(hue - popInkHues[i]);
+        d = min(d, 1 - d);
+        if (d < best) { best = d; ink = popInks[i]; }
+    }
+    // 暗い黄色は草や葉のオリーブ色なので緑で刷る
+    if (all(ink == popInks[1]) && l < 0.5) ink = popInks[2];
+    float darkness = 1 - l;
+    float3 color;
+    if (darkness > 0.82) {
+        color = float3(0.07, 0.06, 0.1);
+    } else if (sat > 0.6 && darkness > 0.25) {
+        color = ink;
+    } else {
+        // くすんだ色・肌は網点。色味のない所は黒の網点
+        float3 dotInk = sat < 0.15 ? float3(0.07, 0.06, 0.1) : ink;
+        color = mix(float3(1), dotInk, halftoneDot(fp, 0.785, smoothstep(0.12, 0.8, darkness), 8));
+    }
 
     float m = smoothstep(0.4, 0.6, gray(mask, uv));
-    float edge = smoothstep(0.25, 0.45, sobel(soft, uv, 1.5, px, true)) * m;
+    float edge = smoothstep(0.28, 0.48, sobel(soft, uv, 1.5, px, true)) * m;
     float outline = smoothstep(0.12, 0.35, sobel(mask, uv, 3.5, px, false));
     color = mix(paperColor, color, m);
     color = mix(color, float3(0.07, 0.06, 0.1), max(edge, outline));
+    PAINT_END(color)
+}
+
+// MARK: - リソグラフ
+
+constant float3 risoPink = float3(1.0, 0.45, 0.62);   // 蛍光ピンク
+constant float3 risoBlue = float3(0.0, 0.47, 0.75);   // 青
+
+/// 2 色のインクを重ね刷りしたリソグラフ。青の版は輪郭と暗い所、ピンクの版は暖かい色と明るい面を受け持ち、
+/// 重なった所に 3 色目（紫）ができる。インクは粒状の網で刷り、青の版は少しずれる。紙の白も形として残す
+PAINT_KERNEL(paintRiso) {
+    PAINT_BEGIN
+    // 青の版は紙送りでずれたように、版ごと少しずらす
+    float2 shift = float2(2.2, -1.4) * px;
+    float3 cBlue = rgb(soft, uv + shift);
+    float3 cPink = rgb(soft, uv);
+    float lBlue = lum(cBlue);
+    float blueDensity = smoothstep(0.62, 0.12, lBlue);
+    blueDensity = max(blueDensity, smoothstep(0.25, 0.45, sobel(soft, uv + shift, 1.5, px, true)));
+    float warm = saturate((cPink.r - cPink.b) * 2.2 + 0.25);
+    // ピンクは明るい面の広い範囲に乗せ、暗い所では青と重なって紫になる
+    float pinkDensity = (0.35 + 0.65 * warm) * smoothstep(0.95, 0.5, lum(cPink));
+
+    // 粒状の網: 細かいノイズをしきい値にして、濃さのぶんだけインクの粒を置く
+    float pinkInk = step(hash(floor(fp * 0.9) + 17), saturate(pinkDensity));
+    float blueInk = step(hash(floor((fp + shift / px) * 0.9) + 3), saturate(blueDensity));
+    pinkInk *= smoothstep(0.4, 0.6, gray(mask, uv));
+    blueInk *= smoothstep(0.4, 0.6, gray(mask, uv + shift));
+
+    // 透明なインクの重ね刷り（掛け合わせ）
+    float3 color = paperColor;
+    color *= mix(float3(1), risoPink, pinkInk * 0.9);
+    color *= mix(float3(1), risoBlue, blueInk * 0.85);
+    PAINT_END(color)
+}
+
+// MARK: - 水彩
+
+/// 透明な絵の具を重ねた水彩。薄い 1 回目の塗りを全体に、暗い所にだけ 2 回目を重ね、いちばん明るい所は紙を残す。
+/// 塗りの縁は揺らいでにじみ、所々で絵の具が縁にたまって濃くなる。細い鉛筆の線で形を拾う
+PAINT_KERNEL(paintWatercolor) {
+    PAINT_BEGIN
+    // にじみ: 場所ごとに少しずらして、塗りの境目をさまよわせる
+    float2 wander = (float2(fbm(uv * 7), fbm(uv * 7 + 3.1)) - 0.5) * 14 * px;
+    float2 q = uv + wander;
+    float l = lum(blur(soft, q, 3, px));
+    // 色味は大きくぼかした写真から取り、明るさをそろえておく（濃さは塗り重ねる回数で決める）
+    float3 hueColor = saturated(blur(soft, q, 5, px), 1.3);
+    float3 pigment = saturate(hueColor / max(lum(hueColor), 0.05) * 0.6);
+
+    // 塗り重ね: 1 回目は全体、2 回目は中間より暗い所、3 回目は影だけ。いちばん明るい所は紙を残す
+    float wash = 0.45 + 0.4 * smoothstep(0.62, 0.58, l) + 0.4 * smoothstep(0.38, 0.34, l);
+    wash *= smoothstep(0.9, 0.84, l);
+    // 顔料の粒（ざらつき）と、大きなむら
+    wash *= (0.85 + 0.25 * fbm(fp / 2.2)) * (0.85 + 0.3 * fbm(uv * 3));
+    // 所々、塗り重ねの縁に絵の具がたまって濃くなる
+    float rim = (1 - smoothstep(0.0, 0.025, abs(l - 0.6))) + (1 - smoothstep(0.0, 0.025, abs(l - 0.36)));
+    wash *= 1 + 0.6 * saturate(rim) * smoothstep(0.4, 0.6, fbm(uv * 5 + 9));
+    float3 paint = paperColor * exp(log(max(pigment, 0.04)) * wash * 1.3);
+
+    // 鉛筆の線: 強い境目だけを細く薄く
+    float pencil = smoothstep(0.3, 0.55, sobel(soft, uv, 1, px, true)) * 0.45;
+    paint = mix(paint, float3(0.3, 0.29, 0.32), pencil);
+    // 紙の凹凸
+    paint *= 0.975 + 0.025 * fbm(fp * 0.7);
+
+    // 主役の縁も、にじんだように揺らぐ
+    float m = smoothstep(0.42, 0.58, gray(softMask, uv + wander * 1.5));
+    float3 color = mix(paperColor, paint, m);
     PAINT_END(color)
 }

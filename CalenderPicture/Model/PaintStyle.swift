@@ -16,6 +16,8 @@ nonisolated enum PaintStyle: String, CaseIterable, Identifiable {
     case pixelArt
     case woodblock
     case popArt
+    case riso
+    case watercolor
 
     /// 選んだ塗り方を覚えておく UserDefaults のキー（UI テストでは起動引数 -paintStyle crayon などで指定する）
     static let storageKey = "paintStyle"
@@ -38,6 +40,8 @@ nonisolated enum PaintStyle: String, CaseIterable, Identifiable {
         case .pixelArt: "ドット絵"
         case .woodblock: "版画"
         case .popArt: "ポップアート"
+        case .riso: "リソグラフ"
+        case .watercolor: "水彩"
         }
     }
 
@@ -48,7 +52,9 @@ nonisolated enum PaintStyle: String, CaseIterable, Identifiable {
         case .paperCut: "色紙を重ねて影を落とした切り絵"
         case .pixelArt: "大きな画素と少ない色のゲーム風"
         case .woodblock: "決まったインクで刷った木版画"
-        case .popArt: "網点と太い輪郭のアメコミ風"
+        case .popArt: "原色のベタと網点のアメコミ風"
+        case .riso: "ピンクと青の2色を重ね刷りした印刷"
+        case .watercolor: "透明な絵の具がにじむ水彩画"
         }
     }
 
@@ -60,6 +66,8 @@ nonisolated enum PaintStyle: String, CaseIterable, Identifiable {
         case .pixelArt: "square.grid.3x3.fill"
         case .woodblock: "mountain.2.fill"
         case .popArt: "star.circle.fill"
+        case .riso: "circle.lefthalf.filled"
+        case .watercolor: "paintbrush.pointed.fill"
         }
     }
 
@@ -71,6 +79,8 @@ nonisolated enum PaintStyle: String, CaseIterable, Identifiable {
         case .pixelArt: "paintPixelArt"
         case .woodblock: "paintWoodblock"
         case .popArt: "paintPopArt"
+        case .riso: "paintRiso"
+        case .watercolor: "paintWatercolor"
         case .crayon: nil
         }
     }
