@@ -92,7 +92,8 @@ kernel void name(texture2d<float, access::sample> photo [[texture(0)]], \
     float2 uv = (float2(gid) + 0.5) / params.size; \
     float2 res = params.size / params.scale; \
     float2 px = 1.0 / res; \
-    float2 fp = uv * res;
+    float2 fp = uv * res; \
+    (void)fp; /* 使わないカーネルもあるので未使用の警告を抑える */
 
 #define PAINT_END(color) output.write(float4(saturate(color), 1.0), gid);
 
